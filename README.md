@@ -46,14 +46,14 @@ One sensor per runway:
 
 | Entity ID | Runway | Name |
 |-----------|--------|------|
-| `sensor.schiphol_airport_eham_06_24_kaagbaan` | 06/24 | Kaagbaan |
-| `sensor.schiphol_airport_eham_09_27_buitenveldertbaan` | 09/27 | Buitenveldertbaan |
-| `sensor.schiphol_airport_eham_18c_36c_zwanenburgbaan` | 18C/36C | Zwanenburgbaan |
-| `sensor.schiphol_airport_eham_18l_36r_aalsmeerbaan` | 18L/36R | Aalsmeerbaan |
-| `sensor.schiphol_airport_eham_18r_36l_polderbaan` | 18R/36L | Polderbaan |
-| `sensor.schiphol_airport_eham_04_22_oostbaan` | 04/22 | Oostbaan |
+| `sensor.schiphol_airport_eham_aalsmeerbaan_18l_36r` | 18L/36R | Aalsmeerbaan |
+| `sensor.schiphol_airport_eham_buitenveldertbaan_09_27` | 09/27 | Buitenveldertbaan |
+| `sensor.schiphol_airport_eham_kaagbaan_06_24` | 06/24 | Kaagbaan |
+| `sensor.schiphol_airport_eham_oostbaan_04_22` | 04/22 | Oostbaan |
+| `sensor.schiphol_airport_eham_polderbaan_18r_36l` | 18R/36L | Polderbaan |
+| `sensor.schiphol_airport_eham_zwanenburgbaan_18c_36c` | 18C/36C | Zwanenburgbaan |
 
-> **Upgrading from v1.6.x or earlier:** older versions had the names of 09/27 and 04/22 swapped. After updating, the friendly names are corrected, but Home Assistant keeps your existing entity IDs (`..._09_27_oostbaan` is still runway 09/27, `..._04_22_buitenveldertbaan` is still 04/22), so automations keep working. To get matching IDs, rename them under **Settings → Entities**.
+> **Breaking change in v1.12.0:** runway sensors are now named `<Name> (<runway>)`, e.g. *Kaagbaan (06/24)*, so they sort by name instead of all at the top. On update, existing runway entity IDs are renamed automatically (`sensor.schiphol_airport_eham_kaagbaan_06_24` → `sensor.schiphol_airport_eham_kaagbaan_06_24`); this also fixes the swapped 09/27 and 04/22 IDs from v1.6.x and earlier. History is kept, but **update your automations, scripts and dashboards** to the new IDs. Schiphol Runway Card v1.2.0+ finds the new IDs on its own.
 
 #### States
 
@@ -175,7 +175,7 @@ automation:
   - alias: "Schiphol | Aalsmeerbaan inbound started"
     trigger:
       - platform: state
-        entity_id: sensor.schiphol_airport_eham_18l_36r_aalsmeerbaan
+        entity_id: sensor.schiphol_airport_eham_aalsmeerbaan_18l_36r
         to:
           - "inbound"
           - "inbound_and_outbound"
@@ -185,7 +185,7 @@ automation:
           title: "✈️ Aalsmeerbaan active for landings"
           message: >
             Runway 18L/36R is now landing
-            (heading {{ state_attr('sensor.schiphol_airport_eham_18l_36r_aalsmeerbaan', 'landing_heading') }}).
+            (heading {{ state_attr('sensor.schiphol_airport_eham_aalsmeerbaan_18l_36r', 'landing_heading') }}).
 ```
 
 ### Notify when a runway stops being used
@@ -195,7 +195,7 @@ automation:
   - alias: "Schiphol | Aalsmeerbaan no longer active"
     trigger:
       - platform: state
-        entity_id: sensor.schiphol_airport_eham_18l_36r_aalsmeerbaan
+        entity_id: sensor.schiphol_airport_eham_aalsmeerbaan_18l_36r
         to: "not_in_use"
     action:
       - service: notify.mobile_app_your_phone
@@ -228,9 +228,9 @@ automation:
     trigger:
       - platform: state
         entity_id:
-          - sensor.schiphol_airport_eham_18l_36r_aalsmeerbaan
-          - sensor.schiphol_airport_eham_04_22_oostbaan
-          - sensor.schiphol_airport_eham_09_27_buitenveldertbaan
+          - sensor.schiphol_airport_eham_aalsmeerbaan_18l_36r
+          - sensor.schiphol_airport_eham_oostbaan_04_22
+          - sensor.schiphol_airport_eham_buitenveldertbaan_09_27
         from: "not_in_use"
     action:
       - service: notify.mobile_app_your_phone

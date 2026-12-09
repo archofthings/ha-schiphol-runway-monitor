@@ -30,3 +30,8 @@ RUNWAYS: dict[str, dict] = {
     "18R/36L": {"name": "Polderbaan",        "headings": ["18R", "36L"],           "bearing": 183},
     "04/22":   {"name": "Oostbaan",          "headings": ["04", "22"],             "bearing": 41},
 }
+
+
+def runway_entity_name(designator: str, meta: dict) -> str:
+    """Entity name of a runway sensor, e.g. "Kaagbaan (06/24)" -> ..._kaagbaan_06_24."""
+    return f"{meta['name']} ({designator})"

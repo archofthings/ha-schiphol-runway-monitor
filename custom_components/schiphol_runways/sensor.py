@@ -19,6 +19,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
+    runway_entity_name,
     RUNWAYS,
     STATE_BOTH,
     STATE_INBOUND,
@@ -104,7 +105,8 @@ class SchipholRunwaySensor(CoordinatorEntity[SchipholRunwayCoordinator], SensorE
         self._designator  = designator
         self._runway_name = meta["name"]
         self._attr_unique_id   = f"{DOMAIN}_{designator}"
-        self._attr_name        = f"{designator} {self._runway_name}"
+        # Name first so the runways sort by name, not all at the top: "Kaagbaan (06/24)"
+        self._attr_name        = runway_entity_name(designator, meta)
         self._attr_device_info = _device_info()
 
     @property

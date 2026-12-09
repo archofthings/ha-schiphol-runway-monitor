@@ -35,6 +35,7 @@ class SchipholRunwaysConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the initial setup UI (Settings → Integrations → Add)."""
 
     VERSION = 1
+    MINOR_VERSION = 2  # 1.2: runway entity IDs renamed to <name>_<designator>
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
