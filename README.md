@@ -4,7 +4,7 @@
 [![GitHub Release][release-badge]][release-url]
 [![License: MIT][license-badge]][license-url]
 
-A Home Assistant custom integration that monitors **live runway usage at Amsterdam Airport Schiphol (EHAM)**. It creates one sensor per runway, a combined peak-time sensor, and two boolean sensors for inbound/outbound peaks — all updated every 5 minutes from LVNL (Luchtverkeersleiding Nederland) data.
+A Home Assistant custom integration that monitors **live runway usage at Amsterdam Airport Schiphol (EHAM)**. It creates one sensor per runway, a combined peak-time sensor, and two boolean sensors for inbound/outbound peaks — updated from LVNL (Luchtverkeersleiding Nederland) data, or estimated from live aircraft positions (OpenSky Network) when LVNL has no data.
 
 > 💡 Want a visual runway map on your dashboard? Pair this with the companion **[Schiphol Runway Card](https://github.com/archofthings/ha-schiphol-runway-card)** (installed separately via HACS Frontend).
 
@@ -15,8 +15,10 @@ A Home Assistant custom integration that monitors **live runway usage at Amsterd
 - **6 runway sensors** — one per Schiphol runway, each with four states: `not_in_use`, `inbound`, `outbound`, `inbound_and_outbound`
 - **Directional detail** — each sensor exposes which heading is landing and which is departing
 - **Peak time sensors** — a combined state sensor plus two `binary_sensor` entities for inbound and outbound peaks individually
-- **No API key required** — uses publicly available LVNL data via dutchplanespotters.nl
-- **UI configuration** — add it from Settings → Devices & Services, configure the poll interval
+- **Last seen in use** — each runway reports when it was last active (`last_active`), kept across restarts
+- **OpenSky fallback** — when LVNL has no data, runway use and peaks are estimated from live ADS-B positions; switches back automatically
+- **No API key required** — uses publicly available LVNL data via dutchplanespotters.nl; an optional free OpenSky account makes the estimate faster and steadier
+- **UI configuration** — add it from Settings → Devices & Services; set the poll interval, data source and optional OpenSky account under Configure
 - **Fully local automations** — clean, well-named entities designed for simple automations
 
 ---
@@ -53,7 +55,7 @@ One sensor per runway:
 | `sensor.schiphol_airport_eham_polderbaan_18r_36l` | 18R/36L | Polderbaan |
 | `sensor.schiphol_airport_eham_zwanenburgbaan_18c_36c` | 18C/36C | Zwanenburgbaan |
 
-> **Breaking change in v1.12.0:** runway sensors are now named `<Name> (<runway>)`, e.g. *Kaagbaan (06/24)*, so they sort by name instead of all at the top. On update, existing runway entity IDs are renamed automatically (`sensor.schiphol_airport_eham_kaagbaan_06_24` → `sensor.schiphol_airport_eham_kaagbaan_06_24`); this also fixes the swapped 09/27 and 04/22 IDs from v1.6.x and earlier. History is kept, but **update your automations, scripts and dashboards** to the new IDs. Schiphol Runway Card v1.2.0+ finds the new IDs on its own.
+> **Breaking change in v1.12.0:** runway sensors are now named `<Name> (<runway>)`, e.g. *Kaagbaan (06/24)*, so they sort by name instead of all at the top. On update, existing runway entity IDs are renamed automatically (`sensor.schiphol_airport_eham_06_24_kaagbaan` → `sensor.schiphol_airport_eham_kaagbaan_06_24`); this also fixes the swapped 09/27 and 04/22 IDs from v1.6.x and earlier. History is kept, but **update your automations, scripts and dashboards** to the new IDs. Schiphol Runway Card v1.2.0+ finds the new IDs on its own.
 
 #### States
 
@@ -105,6 +107,8 @@ One sensor per runway:
 | `data_source` | string | Attribution string |
 
 > ℹ️ Peak windows are in Dutch local time (CET/CEST). They are derived from LVNL observations over the past ~14 days and represent *typical* patterns. Actual peaks may shift slightly.
+>
+> On the OpenSky estimate there is no schedule: a peak is reported while 2 or more runways are in use for landings (inbound) or takeoffs (outbound). `next_*` attributes are then `null` and `all_peaks` is empty.
 
 ---
 
@@ -163,7 +167,9 @@ Configured entirely through the UI. During setup (and later via **Configure**):
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| Poll interval | `5` minutes | How often to fetch from the data source (min 1, max 60). LVNL updates every ~5 minutes. |
+| Poll interval | `5` minutes | How often to check LVNL (min 1, max 60). LVNL updates every ~5 minutes. The OpenSky estimate sets its own pace (4 min anonymous, 30 s with an account). |
+| Data source *(Configure)* | Auto | **Auto**: LVNL, OpenSky estimate as fallback. **OpenSky only**: always the estimate. **LVNL only**: never the estimate. |
+| OpenSky client ID / secret *(Configure)* | empty | Optional [OpenSky](https://opensky-network.org) API client (free account → Account → API client). Checked when you save. Enables 30-second polling and stricter detection (2 sightings needed, 10-minute memory). |
 
 ---
 
@@ -273,8 +279,15 @@ For a live visual runway map with airplane sprites and peak indicators, install 
 
 **All sensors show `not_in_use` or `unavailable`**
 - Check **Settings → System → Logs**, filter `schiphol_runways`
-- Verify Home Assistant can reach `dutchplanespotters.nl` (firewall/DNS)
+- Look at the `data_source` attribute: LVNL or the OpenSky estimate
+- Verify Home Assistant can reach `dutchplanespotters.nl` and `opensky-network.org` (firewall/DNS)
 - Open https://www.dutchplanespotters.nl/api/runways/ams in a browser to confirm the source is up
+- With *LVNL only* there is no estimate: runways show `not_in_use` while LVNL has no data
+
+**The OpenSky estimate shows a runway that isn't in use**
+- It is an estimate from aircraft positions; a single odd flight can show up briefly (with an account a runway needs 2 sightings)
+- Turn on **Enable debug logging** for the integration: each sighting is logged with the flight's callsign, e.g. `OpenSky takeoff 24: KLM1629`
+- Please open an issue with those log lines
 
 **Binary sensors not triggering automations**
 - Use `to: "on"` / `to: "off"` (not `"true"`/`"false"`)
@@ -296,7 +309,7 @@ Issues and pull requests welcome. When reporting a bug, please include your Home
 
 MIT — see [LICENSE](LICENSE).
 
-Data sourced from [dutchplanespotters.nl](https://www.dutchplanespotters.nl/), which aggregates [LVNL](https://www.lvnl.nl/) data. This project is not affiliated with LVNL or Amsterdam Airport Schiphol.
+Data sourced from [dutchplanespotters.nl](https://www.dutchplanespotters.nl/), which aggregates [LVNL](https://www.lvnl.nl/) data, and estimated from [The OpenSky Network](https://opensky-network.org) ADS-B data. This project is not affiliated with LVNL, OpenSky or Amsterdam Airport Schiphol.
 
 [hacs-badge]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg
 [hacs-url]: https://hacs.xyz
