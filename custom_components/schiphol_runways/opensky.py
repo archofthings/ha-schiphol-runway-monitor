@@ -23,6 +23,7 @@ SEEN_WINDOW = timedelta(minutes=15)  # keep a runway active between sparse sight
 # A departure is visible for ~1.5 min (ground roll + straight climb) against ~3.5 min for an
 # approach, so with 4-min polling takeoff runways need a longer memory to stay active.
 TAKEOFF_WINDOW = timedelta(minutes=30)
+ACCOUNT_WINDOW = timedelta(minutes=10)  # landings and takeoffs, with 30 s polling
 
 # Threshold (lat, lon) and true heading per runway end, from OurAirports (EHAM).
 RUNWAY_ENDS: dict[str, tuple[float, float, int]] = {
@@ -98,23 +99,36 @@ def classify(state: list) -> tuple[str, str] | None:
             and alt <= 52 * max(-along, 0) + 150
         ):
             hit = "landing"
-        # departures turn soon after lift-off, so allow a wider track offset than landings
-        elif vrate > 0 and off <= 45 and 0 <= along <= 10:
+        # departures turn soon after lift-off, so allow a wider track offset beyond the runway;
+        # over it stay strict, as 24 departures lift off right next to the 18L/36R strip
+        elif vrate > 0 and off <= (15 if along <= 4 else 45) and 0 <= along <= 10:
             hit = "takeoff"
         if hit and (best is None or cross < best[0]):
             best = (cross, (hit, end))
     return best[1] if best else None
 
 
-def active_runways(seen: dict[tuple[str, str], datetime], now: datetime) -> dict[str, list[str]]:
+def active_runways(
+    seen: dict[tuple[str, str], datetime],
+    now: datetime,
+    hits: dict[tuple[str, str], int] | None = None,
+    account: bool = False,
+) -> dict[str, list[str]]:
     """Drop expired sightings; return what is left as landing/takeoff lists.
 
+    hits counts the polls a sighting turned up in. With an account (30 s polling) a runway
+    needs 2 of them and expires after ACCOUNT_WINDOW, so a single odd aircraft can't hold
+    it active; anonymous polling is too sparse for that and keeps the longer windows.
     A fast ground roll on an end that has no landings counts as a takeoff from it.
     """
-    for (kind, end), t in list(seen.items()):
-        if now - t > (SEEN_WINDOW if kind == "landing" else TAKEOFF_WINDOW):
-            del seen[(kind, end)]
-    landing = [end for kind, end in seen if kind == "landing"]
-    takeoff = [end for kind, end in seen if kind == "takeoff"]
-    takeoff += [end for kind, end in seen if kind == "roll" and end not in landing + takeoff]
+    hits = hits if hits is not None else {}
+    for key, t in list(seen.items()):
+        window = ACCOUNT_WINDOW if account else SEEN_WINDOW if key[0] == "landing" else TAKEOFF_WINDOW
+        if now - t > window:
+            del seen[key]
+            hits.pop(key, None)
+    ok = [key for key in seen if not account or hits.get(key, 0) >= 2]
+    landing = [end for kind, end in ok if kind == "landing"]
+    takeoff = [end for kind, end in ok if kind == "takeoff"]
+    takeoff += [end for kind, end in ok if kind == "roll" and end not in landing + takeoff]
     return {"landing": landing, "takeoff": takeoff}

@@ -97,6 +97,9 @@ def test_opensky_classify():
     # 18 deg off the 36L track while still climbing -> still a 36L takeoff
     assert o.classify(_state(4.7102, 52.3438, 45.72, False, 3.21, 0.33)) is None
     assert o.classify(_state(4.7163, 52.4131, 900, False, 21, 15)) == ("takeoff", "36L")
+    # climbing over the 18L strip 35 deg off its heading (e.g. a 24 departure turning left):
+    # was an 18L takeoff, now takeoffs must be within 15 deg while over the runway
+    assert o.classify(_state(4.7760, 52.3000, 80, False, 215, 8)) != ("takeoff", "18L")
     # fast ground run on 36C (VLG7902 rollout, 48 m/s) -> roll; slow -> nothing
     assert o.classify(_state(4.7389, 52.3187, None, True, 2.81, None, 48.36)) == ("roll", "36C")
     assert o.classify(_state(4.7389, 52.3187, None, True, 2.81, None, 15)) is None
@@ -114,6 +117,14 @@ def test_opensky_window():
     # a roll counts as takeoff only where nothing lands
     seen = {("landing", "36C"): now, ("roll", "36C"): now, ("roll", "24"): now}
     assert o.active_runways(seen, now) == {"landing": ["36C"], "takeoff": ["24"]}
+    # with an account: one poll is not enough, two are; and 10 min expiry for takeoffs too
+    seen = {("takeoff", "18L"): now, ("takeoff", "24"): now}
+    hits = {("takeoff", "18L"): 1, ("takeoff", "24"): 2}
+    assert o.active_runways(seen, now, hits, account=True)["takeoff"] == ["24"]
+    seen = {("takeoff", "24"): now - o.ACCOUNT_WINDOW * 1.5}
+    hits = {("takeoff", "24"): 5}
+    assert o.active_runways(seen, now, hits, account=True)["takeoff"] == []
+    assert hits == {}
 
 
 if __name__ == "__main__":

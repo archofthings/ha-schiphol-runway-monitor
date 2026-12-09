@@ -96,6 +96,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._opensky_token: str | None = None
         self._opensky_token_expiry: datetime | None = None
         self._opensky_seen: dict[tuple[str, str], datetime] = {}
+        self._opensky_hits: dict[tuple[str, str], int] = {}
         self._opensky_last: datetime | None = None
         # Sightings survive restarts, so takeoff runways don't need minutes to reappear.
         self._opensky_store: Store = Store(hass, 1, f"{DOMAIN}_opensky")
@@ -155,16 +156,18 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._opensky_loaded:
             self._opensky_loaded = True
             try:
-                for kind, end, seen_at in await self._opensky_store.async_load() or []:
+                for kind, end, seen_at, *count in await self._opensky_store.async_load() or []:
                     self._opensky_seen[(kind, end)] = datetime.fromisoformat(seen_at)
+                    self._opensky_hits[(kind, end)] = count[0] if count else 1
             except Exception as exc:  # a bad file only costs the head start
                 _LOGGER.debug("Ignoring saved OpenSky sightings: %s", exc)
-                # Small slack so a tick that fires a moment early still polls.
+        account = all(self._opensky_auth)
+        # Small slack so a tick that fires a moment early still polls.
         if self._opensky_last is None or now - self._opensky_last >= self._opensky_poll - timedelta(seconds=5):
             session = async_get_clientsession(self.hass)
             try:
                 headers = _HEADERS
-                if all(self._opensky_auth):
+                if account:
                     if self._opensky_token is None or now >= self._opensky_token_expiry:
                         token, lifetime = await opensky.fetch_token(session, *self._opensky_auth)
                         self._opensky_token = token
@@ -184,15 +187,23 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as exc:
                 raise UpdateFailed(f"OpenSky fetch failed: {_describe(exc)}") from exc
             self._opensky_last = now
+            polled = set()
             for state in states:
                 if hit := opensky.classify(state):
-                    self._opensky_seen[hit] = now
-            active = opensky.active_runways(self._opensky_seen, now)
+                    polled.add(hit)
+                    _LOGGER.debug("OpenSky %s %s: %s", hit[0], hit[1], (state[1] or state[0]).strip())
+            for hit in polled:  # count polls, not aircraft
+                self._opensky_seen[hit] = now
+                self._opensky_hits[hit] = self._opensky_hits.get(hit, 0) + 1
+            active = opensky.active_runways(self._opensky_seen, now, self._opensky_hits, account)
             await self._opensky_store.async_save(
-                [[kind, end, t.isoformat()] for (kind, end), t in self._opensky_seen.items()]
+                [
+                    [kind, end, t.isoformat(), self._opensky_hits.get((kind, end), 1)]
+                    for (kind, end), t in self._opensky_seen.items()
+                ]
             )
             return active
-        return opensky.active_runways(self._opensky_seen, now)
+        return opensky.active_runways(self._opensky_seen, now, self._opensky_hits, account)
 
     async def _fetch(self, date_str: str) -> dict:
         url = f"{API_URL}?date={date_str}"
