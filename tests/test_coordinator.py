@@ -127,6 +127,17 @@ def test_opensky_window():
     assert hits == {}
 
 
+def test_estimated_peaks():
+    # 2 landing runways -> inbound peak; 1 landing + 1 takeoff -> no peak
+    peaks = c._estimate_peaks(c._build_runway_states({"landing": ["27", "18R"], "takeoff": ["24"]}))
+    assert peaks["peak_state"] == "inbound_peak" and peaks["inbound_peak"] and not peaks["outbound_peak"]
+    peaks = c._estimate_peaks(c._build_runway_states({"landing": ["27"], "takeoff": ["24"]}))
+    assert peaks["peak_state"] == "no_peak"
+    # both ends of one runway are still one runway; "both" counts for each direction
+    peaks = c._estimate_peaks(c._build_runway_states({"landing": ["18C", "36C"], "takeoff": ["36C", "24"]}))
+    assert peaks["peak_state"] == "outbound_peak"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

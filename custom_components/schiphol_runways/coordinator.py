@@ -60,7 +60,7 @@ API_URL = "https://www.dutchplanespotters.nl/api/runways/ams"
 AMS_TZ = ZoneInfo("Europe/Amsterdam")
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.13)",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.14)",
     "Accept": "application/json",
 }
 
@@ -135,7 +135,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("No LVNL runway data for %s, using OpenSky estimate", date_str)
             result = _build_runway_states(await self._opensky_active(now))
             self._track_last_active(result, now, self._opensky_seen)
-            result["_peaks"] = None  # OpenSky has no peak times
+            result["_peaks"] = _estimate_peaks(result)
             result["_source"] = "Estimated from ADS-B via OpenSky Network"
             result["_last_fetched"] = now.isoformat()
             return result
@@ -384,6 +384,30 @@ def _parse_peak_times(data: dict, now: datetime, day: date) -> dict[str, Any]:
         "next_inbound_peak":  upcoming.get("inbound", (None, None))[1],
         "next_outbound_peak": upcoming.get("outbound", (None, None))[1],
         "all_peaks":          raw_peaks,
+    }
+
+
+def _estimate_peaks(result: dict[str, Any]) -> dict[str, Any]:
+    """Peak state from the runway setup, for OpenSky, which has no peak schedule.
+
+    Schiphol opens a second landing runway for an inbound peak and a second takeoff
+    runway for an outbound one. Upcoming windows can't be estimated, so they stay empty.
+    """
+    def count(*states: str) -> int:
+        return sum(1 for d in RUNWAYS if result[d]["state"] in states)
+
+    inbound = count(STATE_INBOUND, STATE_BOTH) >= 2
+    outbound = count(STATE_OUTBOUND, STATE_BOTH) >= 2
+    return {
+        "inbound_peak":       inbound,
+        "outbound_peak":      outbound,
+        "peak_state":         STATE_PEAK_BOTH if inbound and outbound
+                              else STATE_PEAK_INBOUND if inbound
+                              else STATE_PEAK_OUTBOUND if outbound
+                              else STATE_NO_PEAK,
+        "next_inbound_peak":  None,
+        "next_outbound_peak": None,
+        "all_peaks":          [],
     }
 
 

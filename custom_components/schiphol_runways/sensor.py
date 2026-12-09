@@ -203,7 +203,6 @@ class SchipholPeakTimeSensor(CoordinatorEntity[SchipholRunwayCoordinator], Senso
 
     @property
     def available(self) -> bool:
-        # unavailable while on the OpenSky fallback, which has no peak times
         return self.coordinator.last_update_success and bool(self.coordinator.data) \
             and self.coordinator.data.get("_peaks") is not None
 
@@ -261,7 +260,6 @@ class SchipholInboundPeakBinarySensor(
 
     @property
     def available(self) -> bool:
-        # unavailable while on the OpenSky fallback, which has no peak times
         return self.coordinator.last_update_success and bool(self.coordinator.data) \
             and self.coordinator.data.get("_peaks") is not None
 
@@ -319,6 +317,5 @@ class SchipholOutboundPeakBinarySensor(
 
     @property
     def available(self) -> bool:
-        # unavailable while on the OpenSky fallback, which has no peak times
         return self.coordinator.last_update_success and bool(self.coordinator.data) \
             and self.coordinator.data.get("_peaks") is not None
