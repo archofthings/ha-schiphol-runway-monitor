@@ -8,7 +8,13 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
-from .const import CONF_OPENSKY_CLIENT_ID, CONF_OPENSKY_CLIENT_SECRET, DEFAULT_SCAN_INTERVAL
+from .const import (
+    CONF_DATA_SOURCE,
+    CONF_OPENSKY_CLIENT_ID,
+    CONF_OPENSKY_CLIENT_SECRET,
+    DEFAULT_SCAN_INTERVAL,
+    SOURCE_AUTO,
+)
 from .coordinator import SchipholRunwayCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,6 +29,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         scan_interval,
         entry.options.get(CONF_OPENSKY_CLIENT_ID, ""),
         entry.options.get(CONF_OPENSKY_CLIENT_SECRET, ""),
+        entry.options.get(CONF_DATA_SOURCE, SOURCE_AUTO),
     )
 
     try:

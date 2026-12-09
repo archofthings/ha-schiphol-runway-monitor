@@ -9,14 +9,25 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from . import opensky
 from .const import (
+    CONF_DATA_SOURCE,
     CONF_OPENSKY_CLIENT_ID,
     CONF_OPENSKY_CLIENT_SECRET,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    SOURCE_AUTO,
+    SOURCE_LVNL,
+    SOURCE_OPENSKY,
 )
 
 
@@ -94,6 +105,15 @@ class OptionsFlow(config_entries.OptionsFlow):
                         "scan_interval",
                         default=current.get("scan_interval", DEFAULT_SCAN_INTERVAL),
                     ): vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
+                    vol.Optional(
+                        CONF_DATA_SOURCE, default=current.get(CONF_DATA_SOURCE, SOURCE_AUTO)
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[SOURCE_AUTO, SOURCE_OPENSKY, SOURCE_LVNL],
+                            mode=SelectSelectorMode.LIST,
+                            translation_key=CONF_DATA_SOURCE,
+                        )
+                    ),
                     vol.Optional(
                         CONF_OPENSKY_CLIENT_ID,
                         description={"suggested_value": current.get(CONF_OPENSKY_CLIENT_ID, "")},

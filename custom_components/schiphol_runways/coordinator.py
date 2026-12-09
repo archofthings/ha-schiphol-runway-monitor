@@ -36,6 +36,9 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from . import opensky
 from .const import (
+    SOURCE_AUTO,
+    SOURCE_LVNL,
+    SOURCE_OPENSKY,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     RUNWAYS,
@@ -57,7 +60,7 @@ API_URL = "https://www.dutchplanespotters.nl/api/runways/ams"
 AMS_TZ = ZoneInfo("Europe/Amsterdam")
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.10)",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.11)",
     "Accept": "application/json",
 }
 
@@ -74,6 +77,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         scan_interval: int,
         opensky_client_id: str = "",
         opensky_client_secret: str = "",
+        data_source: str = SOURCE_AUTO,
     ) -> None:
         super().__init__(
             hass,
@@ -82,6 +86,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(minutes=scan_interval),
         )
         self._scan = timedelta(minutes=scan_interval)
+        self._data_source = data_source
         self._lvnl_last: datetime | None = None
         self._on_fallback = False
         self._opensky_auth = (opensky_client_id, opensky_client_secret)
@@ -104,7 +109,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # On the fallback we tick at the OpenSky pace, but still ask LVNL only once per scan interval.
         data: dict = {}
-        if not (
+        if self._data_source != SOURCE_OPENSKY and not (
             self._on_fallback
             and self._lvnl_last
             and now - self._lvnl_last < self._scan - timedelta(seconds=5)
@@ -113,10 +118,15 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 data = await self._fetch(date_str)
             except Exception as exc:
+                if self._data_source == SOURCE_LVNL:  # no fallback: report the failure
+                    raise UpdateFailed(f"LVNL fetch failed: {_describe(exc)}") from exc
                 _LOGGER.debug("dutchplanespotters fetch failed: %s", _describe(exc))
 
-        # The API answers 200 with empty lists when its upstream (LVNL) has no data.
-        self._on_fallback = not data.get("times")
+        # The API answers 200 with empty lists when its upstream (LVNL) has no data;
+        # in LVNL-only mode that simply shows every runway as not in use.
+        self._on_fallback = self._data_source == SOURCE_OPENSKY or (
+            self._data_source == SOURCE_AUTO and not data.get("times")
+        )
         self.update_interval = min(self._scan, self._opensky_poll) if self._on_fallback else self._scan
         if self._on_fallback:
             _LOGGER.debug("No LVNL runway data for %s, using OpenSky estimate", date_str)

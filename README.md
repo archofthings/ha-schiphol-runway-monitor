@@ -30,7 +30,7 @@ Data is sourced from **[dutchplanespotters.nl](https://www.dutchplanespotters.nl
 - the peak sensors are `unavailable` (OpenSky has no peak times);
 - OpenSky is called every 4 minutes anonymously (limit: 400 calls/day), or every 30 seconds with a free OpenSky account: create an API client on your OpenSky account page and enter its client ID and secret under *Settings → Devices & services → Schiphol Runway Monitor → Configure*. Home Assistant stores them in its config entry; they never leave your instance except to log in to OpenSky.
 
-The integration switches back to LVNL data automatically once it returns.
+The integration switches back to LVNL data automatically once it returns. To force one source, set *Data source* under *Configure*: **Auto** (default: LVNL, OpenSky as fallback), **OpenSky only**, or **LVNL only** (no estimate; runways show `not_in_use` while LVNL has no data).
 
 > ⚠️ **Note:** The data reflects *actual current* runway usage. There is no publicly available source for *future* runway assignments — runway selection depends on real-time wind and traffic conditions.
 

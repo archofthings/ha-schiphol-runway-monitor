@@ -23,20 +23,31 @@
         "data": {
           "scan_interval": "Poll interval (minutes)",
           "opensky_client_id": "OpenSky client ID",
-          "opensky_client_secret": "OpenSky client secret"
+          "opensky_client_secret": "OpenSky client secret",
+          "data_source": "Data source"
         },
         "data_description": {
           "scan_interval": "How often to check LVNL for runway updates. Minimum 1, maximum 60. LVNL refreshes their data every 5 minutes.",
           "opensky_client_id": "From your OpenSky account page (API client). Leave empty for anonymous access.",
-          "opensky_client_secret": "The secret that belongs to the client ID."
+          "opensky_client_secret": "The secret that belongs to the client ID.",
+          "data_source": "Auto: LVNL, falling back to the OpenSky estimate when LVNL has no data. OpenSky: always the estimate (no peak times). LVNL: never the estimate."
         },
-        "description": "Optional: add an OpenSky Network API client (free account → Account → API client) to refresh the OpenSky estimate every 30 seconds instead of every 4 minutes. Only used while LVNL data is unavailable. Leave both fields empty for anonymous access."
+        "description": "Choose where runway data comes from. Optionally add an OpenSky Network API client (free account → Account → API client) to refresh the OpenSky estimate every 30 seconds instead of every 4 minutes. Leave both OpenSky fields empty for anonymous access."
       }
     },
     "error": {
       "opensky_incomplete": "Enter both the OpenSky client ID and secret, or leave both empty.",
       "opensky_invalid_auth": "OpenSky rejected this client ID / secret.",
       "opensky_cannot_connect": "Could not reach OpenSky to check the credentials. Try again later."
+    }
+  },
+  "selector": {
+    "data_source": {
+      "options": {
+        "auto": "Auto (LVNL, OpenSky as fallback)",
+        "opensky": "OpenSky only (estimate)",
+        "lvnl": "LVNL only"
+      }
     }
   }
 }
