@@ -8,7 +8,15 @@ from __future__ import annotations
 import math
 from datetime import datetime, timedelta
 
+import aiohttp
+
 API_URL = "https://opensky-network.org/api/states/all"
+TOKEN_URL = (
+    "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"
+)
+# Calls cost 1 credit: anonymous gets 400/day, a free account (API client) 4000/day.
+POLL_ANONYMOUS = timedelta(minutes=4)
+POLL_ACCOUNT = timedelta(seconds=30)
 # ~50 x 50 km box around EHAM: under 25 sq deg, so 1 anonymous credit per call (400/day).
 BBOX = {"lamin": "52.10", "lomin": "4.35", "lamax": "52.55", "lomax": "5.10"}
 SEEN_WINDOW = timedelta(minutes=15)  # keep a runway active between sparse sightings
@@ -28,6 +36,24 @@ RUNWAY_ENDS: dict[str, tuple[float, float, int]] = {
 
 # State vector indexes: https://openskynetwork.github.io/opensky-api/rest.html
 _LON, _LAT, _BARO_ALT, _ON_GROUND, _SPEED, _TRACK, _VRATE, _GEO_ALT = 5, 6, 7, 8, 9, 10, 11, 13
+
+
+async def fetch_token(
+    session: aiohttp.ClientSession, client_id: str, client_secret: str
+) -> tuple[str, int]:
+    """Return (access token, lifetime in s). Raises aiohttp.ClientResponseError (401 = bad keys)."""
+    async with session.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        },
+        timeout=aiohttp.ClientTimeout(total=20),
+    ) as resp:
+        resp.raise_for_status()
+        body = await resp.json(content_type=None)
+    return body["access_token"], int(body.get("expires_in", 1800))
 
 
 def classify(state: list) -> tuple[str, str] | None:

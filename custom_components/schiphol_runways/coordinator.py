@@ -57,7 +57,7 @@ API_URL = "https://www.dutchplanespotters.nl/api/runways/ams"
 AMS_TZ = ZoneInfo("Europe/Amsterdam")
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.9)",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.10)",
     "Accept": "application/json",
 }
 
@@ -68,13 +68,28 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     Falls back to estimating runway use from OpenSky ADS-B data when that feed is empty.
     """
 
-    def __init__(self, hass: HomeAssistant, scan_interval: int) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        scan_interval: int,
+        opensky_client_id: str = "",
+        opensky_client_secret: str = "",
+    ) -> None:
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
             update_interval=timedelta(minutes=scan_interval),
         )
+        self._scan = timedelta(minutes=scan_interval)
+        self._lvnl_last: datetime | None = None
+        self._on_fallback = False
+        self._opensky_auth = (opensky_client_id, opensky_client_secret)
+        self._opensky_poll = (
+            opensky.POLL_ACCOUNT if all(self._opensky_auth) else opensky.POLL_ANONYMOUS
+        )
+        self._opensky_token: str | None = None
+        self._opensky_token_expiry: datetime | None = None
         self._opensky_seen: dict[tuple[str, str], datetime] = {}
         self._opensky_last: datetime | None = None
         # Sightings survive restarts, so takeoff runways don't need minutes to reappear.
@@ -87,14 +102,23 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         local_day = now.astimezone(AMS_TZ).date()
         date_str = local_day.isoformat()
 
-        try:
-            data = await self._fetch(date_str)
-        except Exception as exc:
-            _LOGGER.debug("dutchplanespotters fetch failed: %s", _describe(exc))
-            data = {}
+        # On the fallback we tick at the OpenSky pace, but still ask LVNL only once per scan interval.
+        data: dict = {}
+        if not (
+            self._on_fallback
+            and self._lvnl_last
+            and now - self._lvnl_last < self._scan - timedelta(seconds=5)
+        ):
+            self._lvnl_last = now
+            try:
+                data = await self._fetch(date_str)
+            except Exception as exc:
+                _LOGGER.debug("dutchplanespotters fetch failed: %s", _describe(exc))
 
         # The API answers 200 with empty lists when its upstream (LVNL) has no data.
-        if not data.get("times"):
+        self._on_fallback = not data.get("times")
+        self.update_interval = min(self._scan, self._opensky_poll) if self._on_fallback else self._scan
+        if self._on_fallback:
             _LOGGER.debug("No LVNL runway data for %s, using OpenSky estimate", date_str)
             result = _build_runway_states(await self._opensky_active(now))
             result["_peaks"] = None  # OpenSky has no peak times
@@ -125,15 +149,23 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._opensky_seen[(kind, end)] = datetime.fromisoformat(seen_at)
             except Exception as exc:  # a bad file only costs the head start
                 _LOGGER.debug("Ignoring saved OpenSky sightings: %s", exc)
-        # shortcut: anonymous OpenSky allows 400 calls/day, so call it at most every 4 min
-        # and reuse recent sightings in between; add OpenSky credentials if faster polling is needed.
-        if self._opensky_last is None or now - self._opensky_last >= timedelta(minutes=4):
+                # Small slack so a tick that fires a moment early still polls.
+        if self._opensky_last is None or now - self._opensky_last >= self._opensky_poll - timedelta(seconds=5):
             session = async_get_clientsession(self.hass)
             try:
+                headers = _HEADERS
+                if all(self._opensky_auth):
+                    if self._opensky_token is None or now >= self._opensky_token_expiry:
+                        token, lifetime = await opensky.fetch_token(session, *self._opensky_auth)
+                        self._opensky_token = token
+                        self._opensky_token_expiry = now + timedelta(seconds=lifetime - 60)
+                    headers = {**_HEADERS, "Authorization": f"Bearer {self._opensky_token}"}
                 async with session.get(
-                    opensky.API_URL, params=opensky.BBOX, headers=_HEADERS,
+                    opensky.API_URL, params=opensky.BBOX, headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
+                    if resp.status == 401:
+                        self._opensky_token = None  # get a fresh token next time
                     if resp.status != 200:
                         raise UpdateFailed(f"OpenSky returned HTTP {resp.status}")
                     states = (await resp.json(content_type=None)).get("states") or []

@@ -28,7 +28,7 @@ Data is sourced from **[dutchplanespotters.nl](https://www.dutchplanespotters.nl
 **Fallback — OpenSky Network.** When that feed has no data (LVNL's feed has been down since October 2026), runway use is *estimated* from live aircraft positions via the free [OpenSky Network](https://opensky-network.org) API: a runway counts as in use when an aircraft was seen landing on it in the last 15 minutes, or taking off from it in the last 30 minutes (departures are visible for a shorter time). Recent sightings are kept across Home Assistant restarts. While on the fallback:
 - the `data_source` attribute says `Estimated from ADS-B via OpenSky Network`;
 - the peak sensors are `unavailable` (OpenSky has no peak times);
-- OpenSky is called at most every 4 minutes (anonymous limit: 400 calls/day).
+- OpenSky is called every 4 minutes anonymously (limit: 400 calls/day), or every 30 seconds with a free OpenSky account: create an API client on your OpenSky account page and enter its client ID and secret under *Settings → Devices & services → Schiphol Runway Monitor → Configure*. Home Assistant stores them in its config entry; they never leave your instance except to log in to OpenSky.
 
 The integration switches back to LVNL data automatically once it returns.
 

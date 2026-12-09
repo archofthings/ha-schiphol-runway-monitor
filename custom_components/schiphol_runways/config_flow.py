@@ -3,12 +3,21 @@ from __future__ import annotations
 
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
-from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
+from . import opensky
+from .const import (
+    CONF_OPENSKY_CLIENT_ID,
+    CONF_OPENSKY_CLIENT_SECRET,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+)
 
 
 class SchipholRunwaysConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -51,7 +60,7 @@ class SchipholRunwaysConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class OptionsFlow(config_entries.OptionsFlow):
-    """Options flow to change poll interval after setup."""
+    """Options flow: poll interval and optional OpenSky API client."""
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._config_entry = config_entry
@@ -59,19 +68,41 @@ class OptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
+        errors: dict[str, str] = {}
+        current = user_input or self._config_entry.options
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            client_id = user_input.get(CONF_OPENSKY_CLIENT_ID, "").strip()
+            secret = user_input.get(CONF_OPENSKY_CLIENT_SECRET, "").strip()
+            user_input = {**user_input, CONF_OPENSKY_CLIENT_ID: client_id, CONF_OPENSKY_CLIENT_SECRET: secret}
+            if bool(client_id) != bool(secret):
+                errors["base"] = "opensky_incomplete"
+            elif client_id:
+                try:
+                    await opensky.fetch_token(async_get_clientsession(self.hass), client_id, secret)
+                except aiohttp.ClientResponseError as exc:
+                    errors["base"] = "opensky_invalid_auth" if exc.status in (400, 401) else "opensky_cannot_connect"
+                except Exception:  # timeouts, DNS, ...
+                    errors["base"] = "opensky_cannot_connect"
+            if not errors:
+                return self.async_create_entry(title="", data=user_input)
 
-        current_interval = self._config_entry.options.get(
-            "scan_interval", DEFAULT_SCAN_INTERVAL
-        )
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Optional("scan_interval", default=current_interval): vol.All(
-                        vol.Coerce(int), vol.Range(min=1, max=60)
-                    ),
+                    vol.Optional(
+                        "scan_interval",
+                        default=current.get("scan_interval", DEFAULT_SCAN_INTERVAL),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
+                    vol.Optional(
+                        CONF_OPENSKY_CLIENT_ID,
+                        description={"suggested_value": current.get(CONF_OPENSKY_CLIENT_ID, "")},
+                    ): str,
+                    vol.Optional(
+                        CONF_OPENSKY_CLIENT_SECRET,
+                        description={"suggested_value": current.get(CONF_OPENSKY_CLIENT_SECRET, "")},
+                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
                 }
             ),
+            errors=errors,
         )

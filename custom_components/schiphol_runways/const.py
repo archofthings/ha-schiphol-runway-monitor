@@ -2,6 +2,8 @@
 
 DOMAIN = "schiphol_runways"
 DEFAULT_SCAN_INTERVAL = 5  # minutes
+CONF_OPENSKY_CLIENT_ID = "opensky_client_id"
+CONF_OPENSKY_CLIENT_SECRET = "opensky_client_secret"
 
 # Runway sensor states
 STATE_NOT_IN_USE = "not_in_use"
