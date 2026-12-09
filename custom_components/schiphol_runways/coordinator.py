@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import opensky
@@ -76,6 +77,9 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._opensky_seen: dict[tuple[str, str], datetime] = {}
         self._opensky_last: datetime | None = None
+        # Sightings survive restarts, so takeoff runways don't need minutes to reappear.
+        self._opensky_store: Store = Store(hass, 1, f"{DOMAIN}_opensky")
+        self._opensky_loaded = False
 
     async def _async_update_data(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
@@ -114,6 +118,13 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return result
 
     async def _opensky_active(self, now: datetime) -> dict[str, list[str]]:
+        if not self._opensky_loaded:
+            self._opensky_loaded = True
+            try:
+                for kind, end, seen_at in await self._opensky_store.async_load() or []:
+                    self._opensky_seen[(kind, end)] = datetime.fromisoformat(seen_at)
+            except Exception as exc:  # a bad file only costs the head start
+                _LOGGER.debug("Ignoring saved OpenSky sightings: %s", exc)
         # shortcut: anonymous OpenSky allows 400 calls/day, so call it at most every 4 min
         # and reuse recent sightings in between; add OpenSky credentials if faster polling is needed.
         if self._opensky_last is None or now - self._opensky_last >= timedelta(minutes=4):
@@ -134,6 +145,11 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for state in states:
                 if hit := opensky.classify(state):
                     self._opensky_seen[hit] = now
+            active = opensky.active_runways(self._opensky_seen, now)
+            await self._opensky_store.async_save(
+                [[kind, end, t.isoformat()] for (kind, end), t in self._opensky_seen.items()]
+            )
+            return active
         return opensky.active_runways(self._opensky_seen, now)
 
     async def _fetch(self, date_str: str) -> dict:

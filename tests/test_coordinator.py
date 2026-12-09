@@ -15,11 +15,13 @@ for name in [
     "homeassistant.core",
     "homeassistant.helpers",
     "homeassistant.helpers.aiohttp_client",
+    "homeassistant.helpers.storage",
     "homeassistant.helpers.update_coordinator",
 ]:
     sys.modules.setdefault(name, types.ModuleType(name))
 sys.modules["homeassistant.core"].HomeAssistant = object
 sys.modules["homeassistant.helpers.aiohttp_client"].async_get_clientsession = None
+sys.modules["homeassistant.helpers.storage"].Store = None
 _uc = sys.modules["homeassistant.helpers.update_coordinator"]
 _uc.DataUpdateCoordinator = type("DUC", (), {"__class_getitem__": classmethod(lambda c, _: c)})
 _uc.UpdateFailed = type("UpdateFailed", (Exception,), {})
@@ -72,9 +74,9 @@ def test_active_slot_fallback():
     assert c._find_active_slot(data, now) == {"landing": ["36R"], "takeoff": ["36L"]}
 
 
-def _state(lon, lat, alt, on_ground, track, vrate):
+def _state(lon, lat, alt, on_ground, track, vrate, speed=None):
     # OpenSky state vector: only the fields classify() reads are filled in
-    return [None, None, None, None, None, lon, lat, alt, on_ground, None, track, vrate, None, alt]
+    return [None, None, None, None, None, lon, lat, alt, on_ground, speed, track, vrate, None, alt]
 
 
 def test_opensky_classify():
@@ -87,6 +89,13 @@ def test_opensky_classify():
     assert o.classify(_state(4.7124, 52.4077, 300, False, 183, -3.5)) == ("landing", "18R")
     # same spot but cruising level -> ignored
     assert o.classify(_state(4.7124, 52.4077, 300, False, 183, 0)) is None
+    # real 2026-12-09: IGO53C lifting off 36L (vrate 0.33, too flat) -> nothing; KLM939 turning
+    # 18 deg off the 36L track while still climbing -> still a 36L takeoff
+    assert o.classify(_state(4.7102, 52.3438, 45.72, False, 3.21, 0.33)) is None
+    assert o.classify(_state(4.7163, 52.4131, 900, False, 21, 15)) == ("takeoff", "36L")
+    # fast ground run on 36C (VLG7902 rollout, 48 m/s) -> roll; slow -> nothing
+    assert o.classify(_state(4.7389, 52.3187, None, True, 2.81, None, 48.36)) == ("roll", "36C")
+    assert o.classify(_state(4.7389, 52.3187, None, True, 2.81, None, 15)) is None
 
 
 def test_opensky_window():
@@ -95,6 +104,12 @@ def test_opensky_window():
     seen = {("landing", "27"): now - o.SEEN_WINDOW * 2, ("takeoff", "24"): now}
     assert o.active_runways(seen, now) == {"landing": [], "takeoff": ["24"]}
     assert ("landing", "27") not in seen
+    # takeoffs are kept longer than landings
+    seen = {("takeoff", "24"): now - o.SEEN_WINDOW * 1.5}
+    assert o.active_runways(seen, now)["takeoff"] == ["24"]
+    # a roll counts as takeoff only where nothing lands
+    seen = {("landing", "36C"): now, ("roll", "36C"): now, ("roll", "24"): now}
+    assert o.active_runways(seen, now) == {"landing": ["36C"], "takeoff": ["24"]}
 
 
 if __name__ == "__main__":

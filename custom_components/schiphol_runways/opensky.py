@@ -12,6 +12,9 @@ API_URL = "https://opensky-network.org/api/states/all"
 # ~50 x 50 km box around EHAM: under 25 sq deg, so 1 anonymous credit per call (400/day).
 BBOX = {"lamin": "52.10", "lomin": "4.35", "lamax": "52.55", "lomax": "5.10"}
 SEEN_WINDOW = timedelta(minutes=15)  # keep a runway active between sparse sightings
+# A departure is visible for ~1.5 min (ground roll + straight climb) against ~3.5 min for an
+# approach, so with 4-min polling takeoff runways need a longer memory to stay active.
+TAKEOFF_WINDOW = timedelta(minutes=30)
 
 # Threshold (lat, lon) and true heading per runway end, from OurAirports (EHAM).
 RUNWAY_ENDS: dict[str, tuple[float, float, int]] = {
@@ -24,39 +27,57 @@ RUNWAY_ENDS: dict[str, tuple[float, float, int]] = {
 }
 
 # State vector indexes: https://openskynetwork.github.io/opensky-api/rest.html
-_LON, _LAT, _BARO_ALT, _ON_GROUND, _TRACK, _VRATE, _GEO_ALT = 5, 6, 7, 8, 10, 11, 13
+_LON, _LAT, _BARO_ALT, _ON_GROUND, _SPEED, _TRACK, _VRATE, _GEO_ALT = 5, 6, 7, 8, 9, 10, 11, 13
 
 
 def classify(state: list) -> tuple[str, str] | None:
-    """Return ("landing" | "takeoff", runway end) for one OpenSky state vector, or None."""
-    lon, lat, track, vrate = state[_LON], state[_LAT], state[_TRACK], state[_VRATE]
-    alt = state[_GEO_ALT] if state[_GEO_ALT] is not None else state[_BARO_ALT]
-    if state[_ON_GROUND] or None in (lon, lat, track, vrate, alt) or alt > 1500 or abs(vrate) < 1:
+    """Return ("landing" | "takeoff" | "roll", runway end) for one state vector, or None.
+
+    "roll" is a fast ground run along a runway: a takeoff roll or a landing rollout.
+    """
+    lon, lat, track = state[_LON], state[_LAT], state[_TRACK]
+    if None in (lon, lat, track):
         return None
+    if state[_ON_GROUND]:
+        if (state[_SPEED] or 0) < 40:  # m/s; taxiing is far slower
+            return None
+        alt, vrate = 0.0, 0.0
+    else:
+        alt = state[_GEO_ALT] if state[_GEO_ALT] is not None else state[_BARO_ALT]
+        vrate = state[_VRATE]
+        if alt is None or vrate is None or alt > 1500 or abs(vrate) < 1:
+            return None
 
     for end, (tlat, tlon, heading) in RUNWAY_ENDS.items():
-        if abs((track - heading + 180) % 360 - 180) > 20:
-            continue
+        off = abs((track - heading + 180) % 360 - 180)
         # km from the threshold: along = distance past it in the runway direction
         dx = (lon - tlon) * 111.32 * math.cos(math.radians(tlat))
         dy = (lat - tlat) * 110.57
         h = math.radians(heading)
         along = dx * math.sin(h) + dy * math.cos(h)
-        cross = dx * math.cos(h) - dy * math.sin(h)
-        if abs(cross) > 0.8:  # parallel runways are 1.9+ km apart
+        cross = abs(dx * math.cos(h) - dy * math.sin(h))
+        if state[_ON_GROUND]:
+            if off <= 15 and cross <= 0.2 and -0.5 <= along <= 4:
+                return ("roll", end)
+        elif cross > 0.8:  # parallel runways are 1.9+ km apart
             continue
-        if vrate < 0 and alt < 1000 and -15 <= along <= 0.5:
+        elif vrate < 0 and off <= 20 and alt < 1000 and -15 <= along <= 0.5:
             return ("landing", end)
-        if vrate > 0 and 0 <= along <= 10:
+        # departures turn soon after lift-off, so allow a wider track offset than landings
+        elif vrate > 0 and off <= 45 and 0 <= along <= 10:
             return ("takeoff", end)
     return None
 
 
 def active_runways(seen: dict[tuple[str, str], datetime], now: datetime) -> dict[str, list[str]]:
-    """Drop sightings older than SEEN_WINDOW; return what is left as landing/takeoff lists."""
-    for key in [k for k, t in seen.items() if now - t > SEEN_WINDOW]:
-        del seen[key]
-    return {
-        "landing": [end for kind, end in seen if kind == "landing"],
-        "takeoff": [end for kind, end in seen if kind == "takeoff"],
-    }
+    """Drop expired sightings; return what is left as landing/takeoff lists.
+
+    A fast ground roll on an end that has no landings counts as a takeoff from it.
+    """
+    for (kind, end), t in list(seen.items()):
+        if now - t > (SEEN_WINDOW if kind == "landing" else TAKEOFF_WINDOW):
+            del seen[(kind, end)]
+    landing = [end for kind, end in seen if kind == "landing"]
+    takeoff = [end for kind, end in seen if kind == "takeoff"]
+    takeoff += [end for kind, end in seen if kind == "roll" and end not in landing + takeoff]
+    return {"landing": landing, "takeoff": takeoff}
