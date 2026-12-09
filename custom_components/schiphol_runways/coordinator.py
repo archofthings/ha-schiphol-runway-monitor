@@ -33,6 +33,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from . import opensky
 from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -55,13 +56,16 @@ API_URL = "https://www.dutchplanespotters.nl/api/runways/ams"
 AMS_TZ = ZoneInfo("Europe/Amsterdam")
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.8)",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.9)",
     "Accept": "application/json",
 }
 
 
 class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Fetches Schiphol runway + peak-time data from dutchplanespotters JSON API."""
+    """Fetches Schiphol runway + peak-time data from dutchplanespotters JSON API.
+
+    Falls back to estimating runway use from OpenSky ADS-B data when that feed is empty.
+    """
 
     def __init__(self, hass: HomeAssistant, scan_interval: int) -> None:
         super().__init__(
@@ -70,6 +74,8 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             update_interval=timedelta(minutes=scan_interval),
         )
+        self._opensky_seen: dict[tuple[str, str], datetime] = {}
+        self._opensky_last: datetime | None = None
 
     async def _async_update_data(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
@@ -79,10 +85,18 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         try:
             data = await self._fetch(date_str)
-        except UpdateFailed:
-            raise
         except Exception as exc:
-            raise UpdateFailed(f"Error fetching runway data: {_describe(exc)}") from exc
+            _LOGGER.debug("dutchplanespotters fetch failed: %s", _describe(exc))
+            data = {}
+
+        # The API answers 200 with empty lists when its upstream (LVNL) has no data.
+        if not data.get("times"):
+            _LOGGER.debug("No LVNL runway data for %s, using OpenSky estimate", date_str)
+            result = _build_runway_states(await self._opensky_active(now))
+            result["_peaks"] = None  # OpenSky has no peak times
+            result["_source"] = "Estimated from ADS-B via OpenSky Network"
+            result["_last_fetched"] = now.isoformat()
+            return result
 
         active  = _find_active_slot(data, now)
         peaks   = _parse_peak_times(data, now, local_day)
@@ -96,7 +110,31 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         result["_peaks"] = peaks
         result["_raw_peak_times"] = data.get("peakTimes", [])
         result["_last_fetched"] = now.isoformat()
+        result["_source"] = "LVNL via dutchplanespotters.nl"
         return result
+
+    async def _opensky_active(self, now: datetime) -> dict[str, list[str]]:
+        # shortcut: anonymous OpenSky allows 400 calls/day, so call it at most every 4 min
+        # and reuse recent sightings in between; add OpenSky credentials if faster polling is needed.
+        if self._opensky_last is None or now - self._opensky_last >= timedelta(minutes=4):
+            session = async_get_clientsession(self.hass)
+            try:
+                async with session.get(
+                    opensky.API_URL, params=opensky.BBOX, headers=_HEADERS,
+                    timeout=aiohttp.ClientTimeout(total=20),
+                ) as resp:
+                    if resp.status != 200:
+                        raise UpdateFailed(f"OpenSky returned HTTP {resp.status}")
+                    states = (await resp.json(content_type=None)).get("states") or []
+            except UpdateFailed:
+                raise
+            except Exception as exc:
+                raise UpdateFailed(f"OpenSky fetch failed: {_describe(exc)}") from exc
+            self._opensky_last = now
+            for state in states:
+                if hit := opensky.classify(state):
+                    self._opensky_seen[hit] = now
+        return opensky.active_runways(self._opensky_seen, now)
 
     async def _fetch(self, date_str: str) -> dict:
         url = f"{API_URL}?date={date_str}"
@@ -196,8 +234,8 @@ def _parse_peak_times(data: dict, now: datetime, day: date) -> dict[str, Any]:
     raw_peaks = data.get("peakTimes", [])
     in_inbound  = False
     in_outbound = False
-    next_inbound: str | None  = None
-    next_outbound: str | None = None
+    # direction -> (start, "HH:MM - HH:MM") of the earliest future window
+    upcoming: dict[str, tuple[datetime, str]] = {}
 
     for pt in raw_peaks:
         for direction in ("inbound", "outbound"):
@@ -219,16 +257,13 @@ def _parse_peak_times(data: dict, now: datetime, day: date) -> dict[str, Any]:
                 currently_in = now >= start_dt or now <= end_dt
             is_future    = start_dt > now
 
-            if direction == "inbound":
-                if currently_in:
+            if currently_in:
+                if direction == "inbound":
                     in_inbound = True
-                elif is_future and next_inbound is None:
-                    next_inbound = val
-            else:
-                if currently_in:
+                else:
                     in_outbound = True
-                elif is_future and next_outbound is None:
-                    next_outbound = val
+            elif is_future and (direction not in upcoming or start_dt < upcoming[direction][0]):
+                upcoming[direction] = (start_dt, val)
 
     if in_inbound and in_outbound:
         peak_state = STATE_PEAK_BOTH
@@ -243,8 +278,8 @@ def _parse_peak_times(data: dict, now: datetime, day: date) -> dict[str, Any]:
         "inbound_peak":       in_inbound,
         "outbound_peak":      in_outbound,
         "peak_state":         peak_state,
-        "next_inbound_peak":  next_inbound,
-        "next_outbound_peak": next_outbound,
+        "next_inbound_peak":  upcoming.get("inbound", (None, None))[1],
+        "next_outbound_peak": upcoming.get("outbound", (None, None))[1],
         "all_peaks":          raw_peaks,
     }
 

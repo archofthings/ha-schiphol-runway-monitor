@@ -25,6 +25,13 @@ A Home Assistant custom integration that monitors **live runway usage at Amsterd
 
 Data is sourced from **[dutchplanespotters.nl](https://www.dutchplanespotters.nl/runways/ams/)**, which aggregates real-time runway usage from LVNL (the Dutch air traffic control authority). LVNL updates runway assignments roughly every 5 minutes.
 
+**Fallback — OpenSky Network.** When that feed has no data (LVNL's feed has been down since October 2026), runway use is *estimated* from live aircraft positions via the free [OpenSky Network](https://opensky-network.org) API: a runway counts as in use when an aircraft was seen descending onto it or climbing away from it in the last 15 minutes. While on the fallback:
+- the `data_source` attribute says `Estimated from ADS-B via OpenSky Network`;
+- the peak sensors are `unavailable` (OpenSky has no peak times);
+- OpenSky is called at most every 4 minutes (anonymous limit: 400 calls/day).
+
+The integration switches back to LVNL data automatically once it returns.
+
 > ⚠️ **Note:** The data reflects *actual current* runway usage. There is no publicly available source for *future* runway assignments — runway selection depends on real-time wind and traffic conditions.
 
 ---

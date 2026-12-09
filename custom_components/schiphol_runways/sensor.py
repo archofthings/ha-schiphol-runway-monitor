@@ -129,7 +129,7 @@ class SchipholRunwaySensor(CoordinatorEntity[SchipholRunwayCoordinator], SensorE
             "name":            self._runway_name,
             "landing_heading": data.get("landing_heading"),
             "takeoff_heading": data.get("takeoff_heading"),
-            "data_source":     "LVNL via dutchplanespotters.nl",
+            "data_source":     (self.coordinator.data or {}).get("_source"),
         }
         if self.coordinator.data:
             attrs["all_active_landing"] = self.coordinator.data.get("_raw_landing", [])
@@ -173,7 +173,7 @@ class SchipholPeakTimeSensor(CoordinatorEntity[SchipholRunwayCoordinator], Senso
     @property
     def _peaks(self) -> dict[str, Any]:
         if self.coordinator.data:
-            return self.coordinator.data.get("_peaks", {})
+            return self.coordinator.data.get("_peaks") or {}
         return {}
 
     @property
@@ -194,12 +194,14 @@ class SchipholPeakTimeSensor(CoordinatorEntity[SchipholRunwayCoordinator], Senso
             "next_outbound_peak": peaks.get("next_outbound_peak"),
             "all_peaks":          peaks.get("all_peaks", []),
             "last_fetched":       (self.coordinator.data or {}).get("_last_fetched"),
-            "data_source":        "LVNL via dutchplanespotters.nl",
+            "data_source":        (self.coordinator.data or {}).get("_source"),
         }
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success and bool(self.coordinator.data)
+        # unavailable while on the OpenSky fallback, which has no peak times
+        return self.coordinator.last_update_success and bool(self.coordinator.data) \
+            and self.coordinator.data.get("_peaks") is not None
 
 
 # ── Inbound peak binary sensor ────────────────────────────────────────────────
@@ -231,7 +233,7 @@ class SchipholInboundPeakBinarySensor(
     @property
     def _peaks(self) -> dict[str, Any]:
         if self.coordinator.data:
-            return self.coordinator.data.get("_peaks", {})
+            return self.coordinator.data.get("_peaks") or {}
         return {}
 
     @property
@@ -255,7 +257,9 @@ class SchipholInboundPeakBinarySensor(
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success and bool(self.coordinator.data)
+        # unavailable while on the OpenSky fallback, which has no peak times
+        return self.coordinator.last_update_success and bool(self.coordinator.data) \
+            and self.coordinator.data.get("_peaks") is not None
 
 
 # ── Outbound peak binary sensor ───────────────────────────────────────────────
@@ -287,7 +291,7 @@ class SchipholOutboundPeakBinarySensor(
     @property
     def _peaks(self) -> dict[str, Any]:
         if self.coordinator.data:
-            return self.coordinator.data.get("_peaks", {})
+            return self.coordinator.data.get("_peaks") or {}
         return {}
 
     @property
@@ -311,4 +315,6 @@ class SchipholOutboundPeakBinarySensor(
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success and bool(self.coordinator.data)
+        # unavailable while on the OpenSky fallback, which has no peak times
+        return self.coordinator.last_update_success and bool(self.coordinator.data) \
+            and self.coordinator.data.get("_peaks") is not None

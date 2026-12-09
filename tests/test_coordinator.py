@@ -1,0 +1,104 @@
+"""Self-check for the pure helpers in coordinator.py.
+
+Runs without Home Assistant installed: `python3 tests/test_coordinator.py` (or pytest).
+"""
+import importlib
+import sys
+import types
+from datetime import date, datetime
+from pathlib import Path
+
+# Stub the Home Assistant / aiohttp imports; the helpers under test don't use them.
+for name in [
+    "aiohttp",
+    "homeassistant",
+    "homeassistant.core",
+    "homeassistant.helpers",
+    "homeassistant.helpers.aiohttp_client",
+    "homeassistant.helpers.update_coordinator",
+]:
+    sys.modules.setdefault(name, types.ModuleType(name))
+sys.modules["homeassistant.core"].HomeAssistant = object
+sys.modules["homeassistant.helpers.aiohttp_client"].async_get_clientsession = None
+_uc = sys.modules["homeassistant.helpers.update_coordinator"]
+_uc.DataUpdateCoordinator = type("DUC", (), {"__class_getitem__": classmethod(lambda c, _: c)})
+_uc.UpdateFailed = type("UpdateFailed", (Exception,), {})
+
+# Register the package without running its __init__ (which needs the full HA core).
+_pkg = types.ModuleType("schiphol_runways")
+_pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components" / "schiphol_runways")]
+sys.modules["schiphol_runways"] = _pkg
+c = importlib.import_module("schiphol_runways.coordinator")
+
+
+def test_peak_dst_edges():
+    # 30 Mar 2026 is after the DST switch (29 Mar): 07:00 local = 05:00 UTC.
+    assert c._parse_peak_hhmm("07:00", date(2026, 3, 30)).utcoffset().total_seconds() == 7200
+    # 26 Oct 2026 is after the switch back (25 Oct): UTC+1.
+    assert c._parse_peak_hhmm("07:00", date(2026, 10, 26)).utcoffset().total_seconds() == 3600
+    assert c._parse_peak_hhmm("", date(2026, 10, 26)) is None
+    assert c._parse_peak_hhmm("bad", date(2026, 10, 26)) is None
+
+
+def test_peaks_active_and_earliest_next():
+    data = {"peakTimes": [
+        {"inbound": "18:00 - 19:00", "outbound": "07:00 - 08:00"},
+        {"inbound": "12:00 - 13:00", "outbound": ""},
+    ]}
+    now = datetime(2026, 12, 9, 7, 30, tzinfo=c.AMS_TZ)
+    p = c._parse_peak_times(data, now, date(2026, 12, 9))
+    assert p["outbound_peak"] and not p["inbound_peak"]
+    assert p["peak_state"] == c.STATE_PEAK_OUTBOUND
+    assert p["next_inbound_peak"] == "12:00 - 13:00"  # earliest, not first listed
+    assert p["next_outbound_peak"] is None
+
+
+def test_runway_states_including_both():
+    r = c._build_runway_states({"landing": ["18C"], "takeoff": ["24"]})
+    assert r["18C/36C"]["state"] == c.STATE_INBOUND
+    assert r["06/24"]["state"] == c.STATE_OUTBOUND
+    r = c._build_runway_states({"landing": ["27"], "takeoff": ["27"]})
+    assert r["09/27"]["state"] == c.STATE_BOTH
+    assert r["09/27"]["landing_heading"] == "27" and r["09/27"]["takeoff_heading"] == "27"
+    assert r["04/22"]["state"] == c.STATE_NOT_IN_USE
+
+
+def test_active_slot_fallback():
+    data = {"times": [
+        {"from": "2026-12-09T05:00:00+00:00", "until": "2026-12-09T06:00:00+00:00",
+         "landingRunways": ["36R"], "departingRunways": ["36L"]},
+    ]}
+    now = datetime(2026, 12, 9, 7, 30, tzinfo=c.AMS_TZ)  # 06:30 UTC, after the only slot
+    assert c._find_active_slot(data, now) == {"landing": ["36R"], "takeoff": ["36L"]}
+
+
+def _state(lon, lat, alt, on_ground, track, vrate):
+    # OpenSky state vector: only the fields classify() reads are filled in
+    return [None, None, None, None, None, lon, lat, alt, on_ground, None, track, vrate, None, alt]
+
+
+def test_opensky_classify():
+    o = importlib.import_module("schiphol_runways.opensky")
+    # real sightings from 2026-12-09: EJU69CR on short final 27, KLM1629 climbing out of 24
+    assert o.classify(_state(4.8022, 52.3186, 76.2, False, 267.63, -3.25)) == ("landing", "27")
+    assert o.classify(_state(4.7459, 52.2922, 152.4, False, 236.31, 12.03)) == ("takeoff", "24")
+    assert o.classify(_state(4.755, 52.3143, None, True, 101.25, None)) is None  # taxiing
+    # 5 km north of 18R, heading south, descending -> landing 18R (not 18C, 1.9 km east)
+    assert o.classify(_state(4.7124, 52.4077, 300, False, 183, -3.5)) == ("landing", "18R")
+    # same spot but cruising level -> ignored
+    assert o.classify(_state(4.7124, 52.4077, 300, False, 183, 0)) is None
+
+
+def test_opensky_window():
+    o = importlib.import_module("schiphol_runways.opensky")
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=c.AMS_TZ)
+    seen = {("landing", "27"): now - o.SEEN_WINDOW * 2, ("takeoff", "24"): now}
+    assert o.active_runways(seen, now) == {"landing": [], "takeoff": ["24"]}
+    assert ("landing", "27") not in seen
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
