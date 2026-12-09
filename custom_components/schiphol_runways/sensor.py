@@ -93,6 +93,7 @@ class SchipholRunwaySensor(CoordinatorEntity[SchipholRunwayCoordinator], SensorE
       name            — Dutch name, e.g. "Aalsmeerbaan"
       landing_heading — active landing heading (e.g. "18L") or null
       takeoff_heading — active takeoff heading (e.g. "36R") or null
+      last_active     — ISO time the runway was last seen in use, or null if never
       all_active_landing — list of all currently active landing headings at Schiphol
       all_active_takeoff — list of all currently active takeoff headings at Schiphol
       data_source     — attribution string
@@ -131,6 +132,7 @@ class SchipholRunwaySensor(CoordinatorEntity[SchipholRunwayCoordinator], SensorE
             "name":            self._runway_name,
             "landing_heading": data.get("landing_heading"),
             "takeoff_heading": data.get("takeoff_heading"),
+            "last_active":     data.get("last_active"),
             "data_source":     (self.coordinator.data or {}).get("_source"),
         }
         if self.coordinator.data:

@@ -72,6 +72,7 @@ One sensor per runway:
 | `name` | string | Dutch runway name, e.g. `"Aalsmeerbaan"` |
 | `landing_heading` | string \| null | Active landing heading (e.g. `"18L"`), or `null` if not landing |
 | `takeoff_heading` | string \| null | Active takeoff heading (e.g. `"36R"`), or `null` if not departing |
+| `last_active` | string \| null | ISO time the runway was last seen in use (latest OpenSky sighting, or the last LVNL check that listed it); `null` if never seen. Kept across restarts |
 | `all_active_landing` | list | All headings currently used for landings at Schiphol |
 | `all_active_takeoff` | list | All headings currently used for takeoffs at Schiphol |
 | `data_source` | string | Attribution string |

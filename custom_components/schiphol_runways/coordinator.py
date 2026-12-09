@@ -60,7 +60,7 @@ API_URL = "https://www.dutchplanespotters.nl/api/runways/ams"
 AMS_TZ = ZoneInfo("Europe/Amsterdam")
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.12)",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.13)",
     "Accept": "application/json",
 }
 
@@ -97,6 +97,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._opensky_token_expiry: datetime | None = None
         self._opensky_seen: dict[tuple[str, str], datetime] = {}
         self._opensky_hits: dict[tuple[str, str], int] = {}
+        self._last_active: dict[str, datetime] = {}  # runway -> last time seen in use
         self._opensky_last: datetime | None = None
         # Sightings survive restarts, so takeoff runways don't need minutes to reappear.
         self._opensky_store: Store = Store(hass, 1, f"{DOMAIN}_opensky")
@@ -107,6 +108,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # The API is keyed by the Dutch calendar day, not the UTC one.
         local_day = now.astimezone(AMS_TZ).date()
         date_str = local_day.isoformat()
+        await self._load_store()
 
         # On the fallback we tick at the OpenSky pace, but still ask LVNL only once per scan interval.
         data: dict = {}
@@ -132,6 +134,7 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._on_fallback:
             _LOGGER.debug("No LVNL runway data for %s, using OpenSky estimate", date_str)
             result = _build_runway_states(await self._opensky_active(now))
+            self._track_last_active(result, now, self._opensky_seen)
             result["_peaks"] = None  # OpenSky has no peak times
             result["_source"] = "Estimated from ADS-B via OpenSky Network"
             result["_last_fetched"] = now.isoformat()
@@ -146,21 +149,60 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
         result = _build_runway_states(active)
+        self._track_last_active(result, now)
         result["_peaks"] = peaks
         result["_raw_peak_times"] = data.get("peakTimes", [])
         result["_last_fetched"] = now.isoformat()
         result["_source"] = "LVNL via dutchplanespotters.nl"
         return result
 
+    async def _load_store(self) -> None:
+        if self._opensky_loaded:
+            return
+        self._opensky_loaded = True
+        try:
+            stored = await self._opensky_store.async_load() or {}
+            if isinstance(stored, list):  # v1.9-v1.12: just the sightings
+                stored = {"sightings": stored}
+            for kind, end, seen_at, *count in stored.get("sightings", []):
+                self._opensky_seen[(kind, end)] = datetime.fromisoformat(seen_at)
+                self._opensky_hits[(kind, end)] = count[0] if count else 1
+            for designator, seen_at in stored.get("last_active", {}).items():
+                self._last_active[designator] = datetime.fromisoformat(seen_at)
+        except Exception as exc:  # a bad file only costs the head start
+            _LOGGER.debug("Ignoring saved runway history: %s", exc)
+
+    def _store_data(self) -> dict:
+        return {
+            "sightings": [
+                [kind, end, t.isoformat(), self._opensky_hits.get((kind, end), 1)]
+                for (kind, end), t in self._opensky_seen.items()
+            ],
+            "last_active": {d: t.isoformat() for d, t in self._last_active.items()},
+        }
+
+    def _track_last_active(
+        self,
+        result: dict[str, Any],
+        now: datetime,
+        sightings: dict[tuple[str, str], datetime] | None = None,
+    ) -> None:
+        """Record when each runway was last in use and add it to its state as last_active.
+
+        With OpenSky that is the latest sighting on the runway, with LVNL the current check.
+        """
+        for designator, meta in RUNWAYS.items():
+            if result[designator]["state"] != STATE_NOT_IN_USE:
+                headings = {h.upper() for h in meta["headings"]}
+                seen = [t for (_, end), t in (sightings or {}).items() if end.upper() in headings]
+                last = max(seen, default=now)
+                if designator not in self._last_active or last > self._last_active[designator]:
+                    self._last_active[designator] = last
+            last = self._last_active.get(designator)
+            result[designator]["last_active"] = last.isoformat() if last else None
+        self._opensky_store.async_delay_save(self._store_data, 30)
+
     async def _opensky_active(self, now: datetime) -> dict[str, list[str]]:
-        if not self._opensky_loaded:
-            self._opensky_loaded = True
-            try:
-                for kind, end, seen_at, *count in await self._opensky_store.async_load() or []:
-                    self._opensky_seen[(kind, end)] = datetime.fromisoformat(seen_at)
-                    self._opensky_hits[(kind, end)] = count[0] if count else 1
-            except Exception as exc:  # a bad file only costs the head start
-                _LOGGER.debug("Ignoring saved OpenSky sightings: %s", exc)
         account = all(self._opensky_auth)
         # Small slack so a tick that fires a moment early still polls.
         if self._opensky_last is None or now - self._opensky_last >= self._opensky_poll - timedelta(seconds=5):
@@ -195,14 +237,6 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for hit in polled:  # count polls, not aircraft
                 self._opensky_seen[hit] = now
                 self._opensky_hits[hit] = self._opensky_hits.get(hit, 0) + 1
-            active = opensky.active_runways(self._opensky_seen, now, self._opensky_hits, account)
-            await self._opensky_store.async_save(
-                [
-                    [kind, end, t.isoformat(), self._opensky_hits.get((kind, end), 1)]
-                    for (kind, end), t in self._opensky_seen.items()
-                ]
-            )
-            return active
         return opensky.active_runways(self._opensky_seen, now, self._opensky_hits, account)
 
     async def _fetch(self, date_str: str) -> dict:
