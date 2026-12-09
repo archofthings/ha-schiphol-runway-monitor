@@ -87,6 +87,10 @@ def test_opensky_classify():
     assert o.classify(_state(4.755, 52.3143, None, True, 101.25, None)) is None  # taxiing
     # 5 km north of 18R, heading south, descending -> landing 18R (not 18C, 1.9 km east)
     assert o.classify(_state(4.7124, 52.4077, 300, False, 183, -3.5)) == ("landing", "18R")
+    # 3 km out on the 24 final also lies near the 22 centreline: must resolve to 24, not 22
+    assert o.classify(_state(4.8189, 52.3190, 160, False, 238, -3.5)) == ("landing", "24")
+    # aligned with 22 but far above the glide path (e.g. turning onto another final) -> ignored
+    assert o.classify(_state(4.8189, 52.3190, 900, False, 221, -3.5)) is None
     # same spot but cruising level -> ignored
     assert o.classify(_state(4.7124, 52.4077, 300, False, 183, 0)) is None
     # real 2026-12-09: IGO53C lifting off 36L (vrate 0.33, too flat) -> nothing; KLM939 turning

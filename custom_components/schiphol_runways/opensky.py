@@ -74,6 +74,9 @@ def classify(state: list) -> tuple[str, str] | None:
         if alt is None or vrate is None or alt > 1500 or abs(vrate) < 1:
             return None
 
+    # Several ends can fit (22 and 24 are only 17 deg apart with nearby thresholds),
+    # so take the one whose centreline the aircraft is closest to.
+    best: tuple[float, tuple[str, str]] | None = None
     for end, (tlat, tlon, heading) in RUNWAY_ENDS.items():
         off = abs((track - heading + 180) % 360 - 180)
         # km from the threshold: along = distance past it in the runway direction
@@ -82,17 +85,25 @@ def classify(state: list) -> tuple[str, str] | None:
         h = math.radians(heading)
         along = dx * math.sin(h) + dy * math.cos(h)
         cross = abs(dx * math.cos(h) - dy * math.sin(h))
+        hit = None
         if state[_ON_GROUND]:
             if off <= 15 and cross <= 0.2 and -0.5 <= along <= 4:
-                return ("roll", end)
+                hit = "roll"
         elif cross > 0.8:  # parallel runways are 1.9+ km apart
             continue
-        elif vrate < 0 and off <= 20 and alt < 1000 and -15 <= along <= 0.5:
-            return ("landing", end)
+        # on final: aligned within 10 deg and no higher than a 3 deg glide path (+150 m slack);
+        # this rejects aircraft turning onto another runway's final
+        elif (
+            vrate < 0 and off <= 10 and -15 <= along <= 0.5
+            and alt <= 52 * max(-along, 0) + 150
+        ):
+            hit = "landing"
         # departures turn soon after lift-off, so allow a wider track offset than landings
         elif vrate > 0 and off <= 45 and 0 <= along <= 10:
-            return ("takeoff", end)
-    return None
+            hit = "takeoff"
+        if hit and (best is None or cross < best[0]):
+            best = (cross, (hit, end))
+    return best[1] if best else None
 
 
 def active_runways(seen: dict[tuple[str, str], datetime], now: datetime) -> dict[str, list[str]]:
