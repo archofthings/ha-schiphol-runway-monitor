@@ -1,32 +1,21 @@
 """
 DataUpdateCoordinator for Schiphol Runway Monitor.
 
-Data source: dutchplanespotters.nl JSON API
-  GET https://www.dutchplanespotters.nl/api/runways/ams?date=YYYY-MM-DD
+Data source: BAS flight tracker (Casper), which shows LVNL runway use
+  GET https://bas.flighttracking.casper.aero/?/runway/use&from=<ms>&icao=EHAM&status[0]=ACTUAL
 
-Response shape:
-{
-  "times": [
-    {
-      "from": "2026-06-15T07:10:00+00:00",
-      "until": "2026-06-15T08:25:00+00:00",
-      "landingRunways":   ["27", "36C"],
-      "departingRunways": ["36L"]
-    }, ...
-  ],
-  "peakTimes": [
-    {"inbound": "06:50 - 09:50", "outbound": "06:50 - 08:00"},
-    ...
-  ]
-}
+Response: a list of periods, the current one last, e.g.
+  [{"t_start": 1797494638000, "t_end": 1797497374000, "status": "ACTUAL",
+    "landing_1": "18R", "takeoff_1": 24, "takeoff_2": "18L", ...}]
+Runways come as text or as a number (24), and `from` is required (empty answer without it).
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import aiohttp
 from homeassistant.core import HomeAssistant
@@ -54,19 +43,16 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-API_URL = "https://www.dutchplanespotters.nl/api/runways/ams"
-
-# Schiphol schedules and peak windows are published in Dutch local time.
-AMS_TZ = ZoneInfo("Europe/Amsterdam")
+API_URL = "https://bas.flighttracking.casper.aero/?/runway/use&icao=EHAM&status[0]=ACTUAL&from="
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.14)",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant-SchipholRunwayMonitor/1.15)",
     "Accept": "application/json",
 }
 
 
 class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Fetches Schiphol runway + peak-time data from dutchplanespotters JSON API.
+    """Fetches Schiphol runway use from the BAS Casper flight tracker.
 
     Falls back to estimating runway use from OpenSky ADS-B data when that feed is empty.
     """
@@ -105,13 +91,10 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
-        # The API is keyed by the Dutch calendar day, not the UTC one.
-        local_day = now.astimezone(AMS_TZ).date()
-        date_str = local_day.isoformat()
         await self._load_store()
 
-        # On the fallback we tick at the OpenSky pace, but still ask LVNL only once per scan interval.
-        data: dict = {}
+        # On the fallback we tick at the OpenSky pace, but still ask Casper only once per scan interval.
+        active: dict[str, list[str]] = {"landing": [], "takeoff": []}
         if self._data_source != SOURCE_OPENSKY and not (
             self._on_fallback
             and self._lvnl_last
@@ -119,41 +102,32 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             self._lvnl_last = now
             try:
-                data = await self._fetch(date_str)
+                active = _casper_active(await self._fetch(now), now)
             except Exception as exc:
                 if self._data_source == SOURCE_LVNL:  # no fallback: report the failure
-                    raise UpdateFailed(f"LVNL fetch failed: {_describe(exc)}") from exc
-                _LOGGER.debug("dutchplanespotters fetch failed: %s", _describe(exc))
+                    raise UpdateFailed(f"Casper fetch failed: {_describe(exc)}") from exc
+                _LOGGER.debug("Casper fetch failed: %s", _describe(exc))
 
-        # The API answers 200 with empty lists when its upstream (LVNL) has no data;
+        # Casper answers with an empty body when it has no runway use;
         # in LVNL-only mode that simply shows every runway as not in use.
         self._on_fallback = self._data_source == SOURCE_OPENSKY or (
-            self._data_source == SOURCE_AUTO and not data.get("times")
+            self._data_source == SOURCE_AUTO and not (active["landing"] or active["takeoff"])
         )
         self.update_interval = min(self._scan, self._opensky_poll) if self._on_fallback else self._scan
         if self._on_fallback:
-            _LOGGER.debug("No LVNL runway data for %s, using OpenSky estimate", date_str)
-            result = _build_runway_states(await self._opensky_active(now))
-            self._track_last_active(result, now, self._opensky_seen)
-            result["_peaks"] = _estimate_peaks(result)
-            result["_source"] = "Estimated from ADS-B via OpenSky Network"
-            result["_last_fetched"] = now.isoformat()
-            return result
-
-        active  = _find_active_slot(data, now)
-        peaks   = _parse_peak_times(data, now, local_day)
-
-        _LOGGER.debug(
-            "Active slot — landing: %s  departing: %s | peaks: %s",
-            active["landing"], active["takeoff"], peaks,
-        )
+            _LOGGER.debug("No Casper runway data, using OpenSky estimate")
+            active = await self._opensky_active(now)
+            source = "Estimated from ADS-B via OpenSky Network"
+        else:
+            _LOGGER.debug("Casper — landing: %s  departing: %s", active["landing"], active["takeoff"])
+            source = "LVNL via BAS flight tracker (Casper)"
 
         result = _build_runway_states(active)
-        self._track_last_active(result, now)
-        result["_peaks"] = peaks
-        result["_raw_peak_times"] = data.get("peakTimes", [])
+        self._track_last_active(result, now, self._opensky_seen if self._on_fallback else None)
+        # Neither source publishes a peak schedule: estimate it from the runway setup.
+        result["_peaks"] = _estimate_peaks(result)
+        result["_source"] = source
         result["_last_fetched"] = now.isoformat()
-        result["_source"] = "LVNL via dutchplanespotters.nl"
         return result
 
     async def _load_store(self) -> None:
@@ -239,8 +213,8 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._opensky_hits[hit] = self._opensky_hits.get(hit, 0) + 1
         return opensky.active_runways(self._opensky_seen, now, self._opensky_hits, account)
 
-    async def _fetch(self, date_str: str) -> dict:
-        url = f"{API_URL}?date={date_str}"
+    async def _fetch(self, now: datetime) -> list:
+        url = f"{API_URL}{int(now.timestamp() * 1000)}"
         timeout = aiohttp.ClientTimeout(total=30)
         session = async_get_clientsession(self.hass)
         last_exc: Exception | None = None
@@ -250,7 +224,8 @@ class SchipholRunwayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 async with session.get(url, headers=_HEADERS, timeout=timeout) as resp:
                     if resp.status == 200:
-                        return await resp.json(content_type=None)
+                        # no runway use -> empty body instead of []
+                        return json.loads(await resp.text() or "[]")
                     # permanent client error — no point retrying
                     if resp.status < 500 and resp.status != 429:
                         raise UpdateFailed(f"API returned HTTP {resp.status} for {url}")
@@ -274,121 +249,27 @@ def _describe(exc: BaseException | None) -> str:
     if exc is None:
         return "unknown error"
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
-        return "request timed out (dutchplanespotters.nl did not respond)"
+        return "request timed out (Casper did not respond)"
     msg = str(exc)
     return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
 
 
-def _find_active_slot(data: dict, now: datetime) -> dict[str, list[str]]:
-    """Return landing/departing headings for the time slot containing now."""
-    slots = data.get("times", [])
-    best_past: dict | None = None
-
-    for slot in slots:
-        try:
-            slot_from  = datetime.fromisoformat(slot["from"])
-            slot_until = datetime.fromisoformat(slot["until"])
-        except (KeyError, ValueError):
-            continue
-
-        if slot_from <= now <= slot_until:
-            return {
-                "landing": slot.get("landingRunways", []),
-                "takeoff": slot.get("departingRunways", []),
-            }
-
-        if slot_until < now:
-            if best_past is None or slot_until > datetime.fromisoformat(best_past["until"]):
-                best_past = slot
-
-    if best_past:
-        _LOGGER.debug("No exact slot — using most recent past slot ending %s", best_past["until"])
-        return {
-            "landing": best_past.get("landingRunways", []),
-            "takeoff": best_past.get("departingRunways", []),
-        }
-
-    _LOGGER.warning("No matching time slot found for %s", now.isoformat())
-    return {"landing": [], "takeoff": []}
-
-
-def _parse_peak_hhmm(time_str: str, day: date) -> datetime | None:
-    """Parse 'HH:MM' (Dutch local time) into an aware datetime on the given day."""
-    if not time_str.strip():
-        return None
-    try:
-        return datetime.combine(day, time.fromisoformat(time_str.strip()), tzinfo=AMS_TZ)
-    except ValueError:
-        return None
-
-
-def _parse_peak_times(data: dict, now: datetime, day: date) -> dict[str, Any]:
-    """
-    Parse peakTimes from the API response and return:
-      {
-        "inbound_peak":  bool,
-        "outbound_peak": bool,
-        "peak_state":    "no_peak" | "inbound_peak" | "outbound_peak" | "inbound_and_outbound_peak",
-        "next_inbound_peak":  "HH:MM - HH:MM" | None,
-        "next_outbound_peak": "HH:MM - HH:MM" | None,
-        "all_peaks": [{"inbound": "HH:MM - HH:MM", "outbound": "HH:MM - HH:MM"}, ...]
-      }
-    """
-    raw_peaks = data.get("peakTimes", [])
-    in_inbound  = False
-    in_outbound = False
-    # direction -> (start, "HH:MM - HH:MM") of the earliest future window
-    upcoming: dict[str, tuple[datetime, str]] = {}
-
-    for pt in raw_peaks:
-        for direction in ("inbound", "outbound"):
-            val = pt.get(direction, "").strip()
-            if not val:
-                continue
-            parts = val.split(" - ")
-            if len(parts) != 2:
-                continue
-            start_dt = _parse_peak_hhmm(parts[0], day)
-            end_dt   = _parse_peak_hhmm(parts[1], day)
-            if start_dt is None or end_dt is None:
-                continue
-            currently_in = start_dt <= now <= end_dt
-            if end_dt <= start_dt:
-                # Window crosses midnight, e.g. "23:00 - 01:00": it is active
-                # from start until midnight, and from midnight until end
-                # (the part that started the evening before).
-                currently_in = now >= start_dt or now <= end_dt
-            is_future    = start_dt > now
-
-            if currently_in:
-                if direction == "inbound":
-                    in_inbound = True
-                else:
-                    in_outbound = True
-            elif is_future and (direction not in upcoming or start_dt < upcoming[direction][0]):
-                upcoming[direction] = (start_dt, val)
-
-    if in_inbound and in_outbound:
-        peak_state = STATE_PEAK_BOTH
-    elif in_inbound:
-        peak_state = STATE_PEAK_INBOUND
-    elif in_outbound:
-        peak_state = STATE_PEAK_OUTBOUND
-    else:
-        peak_state = STATE_NO_PEAK
-
-    return {
-        "inbound_peak":       in_inbound,
-        "outbound_peak":      in_outbound,
-        "peak_state":         peak_state,
-        "next_inbound_peak":  upcoming.get("inbound", (None, None))[1],
-        "next_outbound_peak": upcoming.get("outbound", (None, None))[1],
-        "all_peaks":          raw_peaks,
-    }
+def _casper_active(periods: list, now: datetime) -> dict[str, list[str]]:
+    """Landing/takeoff runways of the Casper period containing now, else the latest one."""
+    if not isinstance(periods, list) or not periods:
+        return {"landing": [], "takeoff": []}
+    now_ms = now.timestamp() * 1000
+    period = next(
+        (p for p in periods if p.get("t_start", 0) <= now_ms <= p.get("t_end", 0)),
+        max(periods, key=lambda p: p.get("t_end", 0)),
+    )
+    # a number like 6 must become "06"
+    pick = lambda prefix: [str(v).zfill(2) for k, v in period.items() if k.startswith(prefix) and v]
+    return {"landing": pick("landing_"), "takeoff": pick("takeoff_")}
 
 
 def _estimate_peaks(result: dict[str, Any]) -> dict[str, Any]:
-    """Peak state from the runway setup, for OpenSky, which has no peak schedule.
+    """Peak state from the runway setup; neither Casper nor OpenSky has a peak schedule.
 
     Schiphol opens a second landing runway for an inbound peak and a second takeoff
     runway for an outbound one. Upcoming windows can't be estimated, so they stay empty.

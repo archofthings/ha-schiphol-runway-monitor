@@ -61,7 +61,7 @@ class SchipholRunwaysConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             description_placeholders={
-                "url": "https://www.lvnl.nl/omgeving/actueel-baangebruik-schiphol"
+                "url": "https://bas.flighttracking.casper.aero/"
             },
         )
 

@@ -4,7 +4,7 @@
 [![GitHub Release][release-badge]][release-url]
 [![License: MIT][license-badge]][license-url]
 
-A Home Assistant custom integration that monitors **live runway usage at Amsterdam Airport Schiphol (EHAM)**. It creates one sensor per runway, a combined peak-time sensor, and two boolean sensors for inbound/outbound peaks — updated from LVNL (Luchtverkeersleiding Nederland) data, or estimated from live aircraft positions (OpenSky Network) when LVNL has no data.
+A Home Assistant custom integration that monitors **live runway usage at Amsterdam Airport Schiphol (EHAM)**. It creates one sensor per runway, a combined peak-time sensor, and two boolean sensors for inbound/outbound peaks — updated from LVNL (Luchtverkeersleiding Nederland) runway data shown on the BAS flight tracker (Casper), or estimated from live aircraft positions (OpenSky Network) when Casper has no data.
 
 > 💡 Want a visual runway map on your dashboard? Pair this with the companion **[Schiphol Runway Card](https://github.com/archofthings/ha-schiphol-runway-card)** (installed separately via HACS Frontend).
 
@@ -16,8 +16,8 @@ A Home Assistant custom integration that monitors **live runway usage at Amsterd
 - **Directional detail** — each sensor exposes which heading is landing and which is departing
 - **Peak time sensors** — a combined state sensor plus two `binary_sensor` entities for inbound and outbound peaks individually
 - **Last seen in use** — each runway reports when it was last active (`last_active`), kept across restarts
-- **OpenSky fallback** — when LVNL has no data, runway use and peaks are estimated from live ADS-B positions; switches back automatically
-- **No API key required** — uses publicly available LVNL data via dutchplanespotters.nl; an optional free OpenSky account makes the estimate faster and steadier
+- **OpenSky fallback** — when Casper has no data, runway use and peaks are estimated from live ADS-B positions; switches back automatically
+- **No API key required** — uses the public BAS flight tracker (Casper); an optional free OpenSky account makes the estimate faster and steadier
 - **UI configuration** — add it from Settings → Devices & Services; set the poll interval, data source and optional OpenSky account under Configure
 - **Fully local automations** — clean, well-named entities designed for simple automations
 
@@ -25,14 +25,16 @@ A Home Assistant custom integration that monitors **live runway usage at Amsterd
 
 ## Data Source
 
-Data is sourced from **[dutchplanespotters.nl](https://www.dutchplanespotters.nl/runways/ams/)**, which aggregates real-time runway usage from LVNL (the Dutch air traffic control authority). LVNL updates runway assignments roughly every 5 minutes.
+Data is sourced from the **[BAS flight tracker](https://bas.flighttracking.casper.aero/)** (Bewoners Aanspreekpunt Schiphol, run on Casper), whose *Baangebruik* panel shows the current runway use from LVNL (the Dutch air traffic control authority). It has no peak schedule, so peaks are estimated from the runway setup: 2 or more landing runways in use = inbound peak, 2 or more takeoff runways = outbound peak (Schiphol opens an extra runway for each peak). Next-peak times are empty. Until v1.14 the source was dutchplanespotters.nl, which stopped publishing in October 2026.
 
-**Fallback — OpenSky Network.** When that feed has no data (LVNL's feed has been down since October 2026), runway use is *estimated* from live aircraft positions via the free [OpenSky Network](https://opensky-network.org) API: a runway counts as in use when an aircraft was seen landing on it or taking off from it recently: within 10 minutes, in at least two polls, with an OpenSky account; within 15 minutes (landings) or 30 minutes (takeoffs) anonymously, where sightings are sparse. Recent sightings are kept across Home Assistant restarts. While on the fallback:
+The integration reads the JSON behind that panel: `https://bas.flighttracking.casper.aero/?/runway/use&icao=EHAM&status[0]=ACTUAL&from=<now in ms>`. This is not an official API and may change.
+
+**Fallback — OpenSky Network.** When Casper has no data, runway use is *estimated* from live aircraft positions via the free [OpenSky Network](https://opensky-network.org) API: a runway counts as in use when an aircraft was seen landing on it or taking off from it recently: within 10 minutes, in at least two polls, with an OpenSky account; within 15 minutes (landings) or 30 minutes (takeoffs) anonymously, where sightings are sparse. Recent sightings are kept across Home Assistant restarts. While on the fallback:
 - the `data_source` attribute says `Estimated from ADS-B via OpenSky Network`;
-- the peak sensors are *estimated* from the runway setup: 2 or more landing runways in use = inbound peak, 2 or more takeoff runways = outbound peak (Schiphol opens an extra runway for each peak). Next-peak times are empty;
+- the peak sensors are estimated from the runway setup, as with Casper;
 - OpenSky is called every 4 minutes anonymously (limit: 400 calls/day), or every 30 seconds with a free OpenSky account: create an API client on your OpenSky account page and enter its client ID and secret under *Settings → Devices & services → Schiphol Runway Monitor → Configure*. Home Assistant stores them in its config entry; they never leave your instance except to log in to OpenSky.
 
-The integration switches back to LVNL data automatically once it returns. To force one source, set *Data source* under *Configure*: **Auto** (default: LVNL, OpenSky as fallback), **OpenSky only**, or **LVNL only** (no estimate; runways show `not_in_use` while LVNL has no data).
+The integration switches back to Casper automatically once it returns. To force one source, set *Data source* under *Configure*: **Auto** (default: Casper, OpenSky as fallback), **OpenSky only**, or **Casper (BAS) only** (no estimate; runways show `not_in_use` while Casper has no data).
 
 > ⚠️ **Note:** The data reflects *actual current* runway usage. There is no publicly available source for *future* runway assignments — runway selection depends on real-time wind and traffic conditions.
 
@@ -74,7 +76,7 @@ One sensor per runway:
 | `name` | string | Dutch runway name, e.g. `"Aalsmeerbaan"` |
 | `landing_heading` | string \| null | Active landing heading (e.g. `"18L"`), or `null` if not landing |
 | `takeoff_heading` | string \| null | Active takeoff heading (e.g. `"36R"`), or `null` if not departing |
-| `last_active` | string \| null | ISO time the runway was last seen in use (latest OpenSky sighting, or the last LVNL check that listed it); `null` if never seen. Kept across restarts |
+| `last_active` | string \| null | ISO time the runway was last seen in use (latest OpenSky sighting, or the last Casper check that listed it); `null` if never seen. Kept across restarts |
 | `all_active_landing` | list | All headings currently used for landings at Schiphol |
 | `all_active_takeoff` | list | All headings currently used for takeoffs at Schiphol |
 | `data_source` | string | Attribution string |
@@ -106,9 +108,7 @@ One sensor per runway:
 | `last_fetched` | string | ISO timestamp of the last successful data fetch |
 | `data_source` | string | Attribution string |
 
-> ℹ️ Peak windows are in Dutch local time (CET/CEST). They are derived from LVNL observations over the past ~14 days and represent *typical* patterns. Actual peaks may shift slightly.
->
-> On the OpenSky estimate there is no schedule: a peak is reported while 2 or more runways are in use for landings (inbound) or takeoffs (outbound). `next_*` attributes are then `null` and `all_peaks` is empty.
+> ℹ️ Neither Casper nor OpenSky publishes a peak schedule: a peak is reported while 2 or more runways are in use for landings (inbound) or takeoffs (outbound). `next_*` attributes are therefore `null` and `all_peaks` is empty (kept for compatibility).
 
 ---
 
@@ -167,8 +167,8 @@ Configured entirely through the UI. During setup (and later via **Configure**):
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| Poll interval | `5` minutes | How often to check LVNL (min 1, max 60). LVNL updates every ~5 minutes. The OpenSky estimate sets its own pace (4 min anonymous, 30 s with an account). |
-| Data source *(Configure)* | Auto | **Auto**: LVNL, OpenSky estimate as fallback. **OpenSky only**: always the estimate. **LVNL only**: never the estimate. |
+| Poll interval | `5` minutes | How often to check Casper (min 1, max 60). The OpenSky estimate sets its own pace (4 min anonymous, 30 s with an account). |
+| Data source *(Configure)* | Auto | **Auto**: Casper, OpenSky estimate as fallback. **OpenSky only**: always the estimate. **Casper (BAS) only**: never the estimate. (Before v1.15 this option was called *LVNL only*; a saved choice carries over.) |
 | OpenSky client ID / secret *(Configure)* | empty | Optional [OpenSky](https://opensky-network.org) API client (free account → Account → API client). Checked when you save. Enables 30-second polling and stricter detection (2 sightings needed, 10-minute memory). |
 
 ---
@@ -279,10 +279,10 @@ For a live visual runway map with airplane sprites and peak indicators, install 
 
 **All sensors show `not_in_use` or `unavailable`**
 - Check **Settings → System → Logs**, filter `schiphol_runways`
-- Look at the `data_source` attribute: LVNL or the OpenSky estimate
-- Verify Home Assistant can reach `dutchplanespotters.nl` and `opensky-network.org` (firewall/DNS)
-- Open https://www.dutchplanespotters.nl/api/runways/ams in a browser to confirm the source is up
-- With *LVNL only* there is no estimate: runways show `not_in_use` while LVNL has no data
+- Look at the `data_source` attribute: Casper or the OpenSky estimate
+- Verify Home Assistant can reach `bas.flighttracking.casper.aero` and `opensky-network.org` (firewall/DNS)
+- Open the *Baangebruik* panel on https://bas.flighttracking.casper.aero/ to confirm the source has data
+- With *Casper (BAS) only* there is no estimate: runways show `not_in_use` while Casper has no data
 
 **The OpenSky estimate shows a runway that isn't in use**
 - It is an estimate from aircraft positions; a single odd flight can show up briefly (with an account a runway needs 2 sightings)
@@ -309,7 +309,7 @@ Issues and pull requests welcome. When reporting a bug, please include your Home
 
 MIT — see [LICENSE](LICENSE).
 
-Data sourced from [dutchplanespotters.nl](https://www.dutchplanespotters.nl/), which aggregates [LVNL](https://www.lvnl.nl/) data, and estimated from [The OpenSky Network](https://opensky-network.org) ADS-B data. This project is not affiliated with LVNL, OpenSky or Amsterdam Airport Schiphol.
+Data sourced from the [BAS flight tracker](https://bas.flighttracking.casper.aero/), which shows [LVNL](https://www.lvnl.nl/) runway use, and estimated from [The OpenSky Network](https://opensky-network.org) ADS-B data. This project is not affiliated with LVNL, OpenSky or Amsterdam Airport Schiphol.
 
 [hacs-badge]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg
 [hacs-url]: https://hacs.xyz

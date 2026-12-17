@@ -5,7 +5,7 @@ Runs without Home Assistant installed: `python3 tests/test_coordinator.py` (or p
 import importlib
 import sys
 import types
-from datetime import date, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Stub the Home Assistant / aiohttp imports; the helpers under test don't use them.
@@ -33,28 +33,6 @@ sys.modules["schiphol_runways"] = _pkg
 c = importlib.import_module("schiphol_runways.coordinator")
 
 
-def test_peak_dst_edges():
-    # 30 Mar 2026 is after the DST switch (29 Mar): 07:00 local = 05:00 UTC.
-    assert c._parse_peak_hhmm("07:00", date(2026, 3, 30)).utcoffset().total_seconds() == 7200
-    # 26 Oct 2026 is after the switch back (25 Oct): UTC+1.
-    assert c._parse_peak_hhmm("07:00", date(2026, 10, 26)).utcoffset().total_seconds() == 3600
-    assert c._parse_peak_hhmm("", date(2026, 10, 26)) is None
-    assert c._parse_peak_hhmm("bad", date(2026, 10, 26)) is None
-
-
-def test_peaks_active_and_earliest_next():
-    data = {"peakTimes": [
-        {"inbound": "18:00 - 19:00", "outbound": "07:00 - 08:00"},
-        {"inbound": "12:00 - 13:00", "outbound": ""},
-    ]}
-    now = datetime(2026, 12, 9, 7, 30, tzinfo=c.AMS_TZ)
-    p = c._parse_peak_times(data, now, date(2026, 12, 9))
-    assert p["outbound_peak"] and not p["inbound_peak"]
-    assert p["peak_state"] == c.STATE_PEAK_OUTBOUND
-    assert p["next_inbound_peak"] == "12:00 - 13:00"  # earliest, not first listed
-    assert p["next_outbound_peak"] is None
-
-
 def test_runway_states_including_both():
     r = c._build_runway_states({"landing": ["18C"], "takeoff": ["24"]})
     assert r["18C/36C"]["state"] == c.STATE_INBOUND
@@ -65,13 +43,20 @@ def test_runway_states_including_both():
     assert r["04/22"]["state"] == c.STATE_NOT_IN_USE
 
 
-def test_active_slot_fallback():
-    data = {"times": [
-        {"from": "2026-12-09T05:00:00+00:00", "until": "2026-12-09T06:00:00+00:00",
-         "landingRunways": ["36R"], "departingRunways": ["36L"]},
-    ]}
-    now = datetime(2026, 12, 9, 7, 30, tzinfo=c.AMS_TZ)  # 06:30 UTC, after the only slot
-    assert c._find_active_slot(data, now) == {"landing": ["36R"], "takeoff": ["36L"]}
+def test_casper_active():
+    # real answer 2026-12-17: takeoff_1 is a number; must still match runway 24
+    periods = [
+        {"t_start": 1797408552000, "t_end": 1797414335000, "landing_1": "36R", "takeoff_1": "36L"},
+        {"t_start": 1797494638000, "t_end": 1797497374000, "landing_1": "18R",
+         "takeoff_1": 24, "takeoff_2": "18L", "landing_2": None},
+    ]
+    now = datetime.fromtimestamp(1797496000, timezone.utc)
+    assert c._casper_active(periods, now) == {"landing": ["18R"], "takeoff": ["24", "18L"]}
+    # now past every period -> the latest one, not the first
+    later = datetime.fromtimestamp(1797500000, timezone.utc)
+    assert c._casper_active(periods[::-1], later)["landing"] == ["18R"]
+    assert c._casper_active([{"t_start": 0, "t_end": 1, "takeoff_1": 6}], now)["takeoff"] == ["06"]
+    assert c._casper_active([], now) == {"landing": [], "takeoff": []}
 
 
 def _state(lon, lat, alt, on_ground, track, vrate, speed=None):
@@ -107,7 +92,7 @@ def test_opensky_classify():
 
 def test_opensky_window():
     o = importlib.import_module("schiphol_runways.opensky")
-    now = datetime(2026, 12, 9, 12, 0, tzinfo=c.AMS_TZ)
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
     seen = {("landing", "27"): now - o.SEEN_WINDOW * 2, ("takeoff", "24"): now}
     assert o.active_runways(seen, now) == {"landing": [], "takeoff": ["24"]}
     assert ("landing", "27") not in seen

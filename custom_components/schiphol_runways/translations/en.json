@@ -3,12 +3,12 @@
     "step": {
       "user": {
         "title": "Schiphol Runway Monitor",
-        "description": "Monitors which Schiphol runways are active using live LVNL data. Choose how often to check for updates below (LVNL refreshes its data about every 5 minutes).\n\nSource: {url}",
+        "description": "Monitors which Schiphol runways are active using live LVNL runway data from the BAS flight tracker (Casper). Choose how often to check for updates below.\n\nSource: {url}",
         "data": {
           "scan_interval": "Poll interval (minutes)"
         },
         "data_description": {
-          "scan_interval": "How often to check LVNL for runway updates. Minimum 1, maximum 60. LVNL refreshes their data every 5 minutes."
+          "scan_interval": "How often to check Casper for runway updates. Minimum 1, maximum 60."
         }
       }
     },
@@ -27,10 +27,10 @@
           "data_source": "Data source"
         },
         "data_description": {
-          "scan_interval": "How often to check LVNL for runway updates. Minimum 1, maximum 60. LVNL refreshes their data every 5 minutes.",
+          "scan_interval": "How often to check Casper for runway updates. Minimum 1, maximum 60.",
           "opensky_client_id": "From your OpenSky account page (API client). Leave empty for anonymous access.",
           "opensky_client_secret": "The secret that belongs to the client ID.",
-          "data_source": "Auto: LVNL, falling back to the OpenSky estimate when LVNL has no data. OpenSky: always the estimate (no peak times). LVNL: never the estimate."
+          "data_source": "Auto: Casper (LVNL data via BAS), falling back to the OpenSky estimate when Casper has no data. OpenSky: always the estimate. Casper: never the estimate."
         },
         "description": "Choose where runway data comes from. Optionally add an OpenSky Network API client (free account → Account → API client) to refresh the OpenSky estimate every 30 seconds instead of every 4 minutes. Leave both OpenSky fields empty for anonymous access."
       }
@@ -44,9 +44,9 @@
   "selector": {
     "data_source": {
       "options": {
-        "auto": "Auto (LVNL, OpenSky as fallback)",
+        "auto": "Auto (Casper, OpenSky as fallback)",
         "opensky": "OpenSky only (estimate)",
-        "lvnl": "LVNL only"
+        "lvnl": "Casper (BAS) only"
       }
     }
   }
